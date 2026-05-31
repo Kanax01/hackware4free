@@ -1,0 +1,207 @@
+name: build
+on:
+  push:
+    branches:
+      - ver/mc*
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel"
+        required: true
+        default: "nightly"
+        type: choice
+        options:
+          - nightly
+          - beta
+          - stable
+
+permissions:
+  contents: write
+
+jobs:
+  discovery:
+    name: Discovery
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      minecraft_version: ${{ steps.props.outputs.minecraft_version }}
+      mod_version: ${{ steps.meta.outputs.mod_version }}
+      mod_version_with_hash: ${{ steps.meta.outputs.mod_version_with_hash }}
+      archives_base_name: ${{ steps.props.outputs.archives_base_name }}
+      git_hash: ${{ steps.props.outputs.git_hash }}
+      changelog: ${{ steps.meta.outputs.changelog }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      rolling_tag: ${{ steps.meta.outputs.rolling_tag }}
+      release_name: ${{ steps.meta.outputs.release_name }}
+      release_prerelease: ${{ steps.meta.outputs.release_prerelease }}
+      release_make_latest: ${{ steps.meta.outputs.release_make_latest }}
+      mod_version_display: ${{ steps.meta.outputs.mod_version_display }}
+      release_header: ${{ steps.meta.outputs.release_header }}
+      channel: ${{ steps.meta.outputs.channel }}
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: read gradle.properties
+        id: props
+        run: |
+          while IFS='=' read -r key value; do
+            key=$(echo "$key" | xargs)
+            value=$(echo "$value" | xargs)
+            [[ -z "$key" || "$key" == \#* ]] && continue
+            echo "${key}=${value}" >> "$GITHUB_OUTPUT"
+          done < gradle.properties
+          echo "git_hash=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: prepare release metadata
+        id: meta
+        run: |
+          MC=$(grep '^minecraft_version' gradle.properties | cut -d= -f2 | xargs)
+          MOD="${{ steps.props.outputs.mod_version }}"
+          HASH="${{ steps.props.outputs.git_hash }}"
+          BASE="${{ steps.props.outputs.archives_base_name }}"
+          CHANNEL="${{ github.event.inputs.channel || 'nightly' }}"
+
+          RELEASE_TAG="v${MOD}+${HASH}-mc${MC}-${CHANNEL}"
+          ROLLING_TAG="mc${MC}-${CHANNEL}"
+
+          case "$CHANNEL" in
+            nightly)
+              RELEASE_NAME="${BASE} nightly v${MOD}+${HASH} mc${MC}"
+              PRERELEASE=true
+              MAKE_LATEST=false
+              MOD_DISPLAY="${MOD}+${HASH}"
+              HEADER="Nightly — auto-deployed from ${{ github.ref_name }}"
+              ;;
+            beta)
+              RELEASE_NAME="${BASE} beta v${MOD}+${HASH} mc${MC}"
+              PRERELEASE=true
+              MAKE_LATEST=false
+              MOD_DISPLAY="${MOD}+${HASH}"
+              HEADER="Beta — manual dispatch"
+              ;;
+            stable)
+              RELEASE_NAME="${BASE} v${MOD} for MC ${MC}"
+              PRERELEASE=false
+              MAKE_LATEST=true
+              MOD_DISPLAY="${MOD}+${HASH}"
+              HEADER="Release — manual dispatch"
+              ;;
+          esac
+
+          LAST_TAG=$(git tag -l "v*-mc${MC}-${CHANNEL}" --sort=-creatordate | head -1)
+
+          if [ -n "$LAST_TAG" ] && git rev-parse "$LAST_TAG" >/dev/null 2>&1; then
+            LOG=$(git log "${LAST_TAG}..HEAD" --pretty=format:'- %s (%h)' --no-merges)
+          else
+            LOG=$(git log --pretty=format:'- %s (%h)' --no-merges -20)
+          fi
+          if [ -z "$LOG" ]; then LOG="- No changes"; fi
+
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "mod_version=${MOD}" >> "$GITHUB_OUTPUT"
+          echo "mod_version_with_hash=${MOD}+${HASH}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "rolling_tag=${ROLLING_TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_name=${RELEASE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "release_prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "release_make_latest=${MAKE_LATEST}" >> "$GITHUB_OUTPUT"
+          echo "mod_version_display=${MOD_DISPLAY}" >> "$GITHUB_OUTPUT"
+          echo "release_header=${HEADER}" >> "$GITHUB_OUTPUT"
+          echo "changelog<<EOF" >> "$GITHUB_OUTPUT"
+          echo "$LOG" >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
+  build-and-prerelease:
+    needs: discovery
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v4
+
+      - name: validate gradle wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: setup jdk
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: "temurin"
+
+      - name: setup gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: make gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: build
+        run: ./gradlew clean build
+
+      - name: resolve artifact name
+        id: artifact
+        env:
+          MC: ${{ needs.discovery.outputs.minecraft_version }}
+          BASE: ${{ needs.discovery.outputs.archives_base_name }}
+          VER: ${{ needs.discovery.outputs.mod_version }}
+          HASH: ${{ needs.discovery.outputs.git_hash }}
+          CHANNEL: ${{ needs.discovery.outputs.channel }}
+        run: |
+          JAR=$(ls build/libs/Hackware.jar | head -1)
+          if [ -z "$JAR" ]; then echo "ERROR: no ZKM jar found"; ls -la build/libs/; exit 1; fi
+          NAME="${BASE}-v${VER}+${HASH}-mc${MC}-${CHANNEL}.jar"
+          cp "$JAR" "$NAME"
+          echo "path=$NAME" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: collect mapping files
+        run: |
+          cp build/reports/proguard/mapping.txt mappings.proguard.txt
+
+      - name: tag this build
+        env:
+          MC: ${{ needs.discovery.outputs.minecraft_version }}
+          MOD: ${{ needs.discovery.outputs.mod_version }}
+          HASH: ${{ needs.discovery.outputs.git_hash }}
+          CHANNEL: ${{ needs.discovery.outputs.channel }}
+        run: |
+          # Determine which channels to tag (cascade: stable > beta > nightly)
+          case "$CHANNEL" in
+            stable)  CHANNELS="stable beta nightly" ;;
+            beta)    CHANNELS="beta nightly" ;;
+            nightly) CHANNELS="nightly" ;;
+          esac
+
+          for CH in $CHANNELS; do
+            STATIC="v${MOD}+${HASH}-mc${MC}-${CH}"
+            ROLLING="mc${MC}-${CH}"
+            git tag "$STATIC"
+            git push origin "$STATIC"
+            git tag -f "$ROLLING"
+            git push -f origin "$ROLLING"
+          done
+
+      - name: create prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.discovery.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: "${{ needs.discovery.outputs.release_name }}"
+          body: |
+            **${{ needs.discovery.outputs.release_header }}**
+            **Minecraft:** `${{ needs.discovery.outputs.minecraft_version }}`
+            **Mod Version:** `${{ needs.discovery.outputs.mod_version_display }}`
+            **Commit:** `${{ needs.discovery.outputs.git_hash }}`
+
+            ### Changes
+            ${{ needs.discovery.outputs.changelog }}
+          draft: false
+          prerelease: ${{ needs.discovery.outputs.release_prerelease }}
+          make_latest: ${{ needs.discovery.outputs.release_make_latest }}
+          files: |
+            ${{ steps.artifact.outputs.path }}
+            mappings.proguard.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

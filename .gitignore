@@ -1,0 +1,61 @@
+# gradle
+
+.gradle/
+build/
+out/
+classes/
+
+# eclipse
+
+*.launch
+
+# idea
+
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# vscode
+
+.settings/
+.vscode/
+bin/
+.classpath
+.project
+
+# macos
+
+*.DS_Store
+
+# fabric
+
+run/
+
+# java
+
+hs_err_*.log
+replay_*.log
+*.hprof
+*.jfr
+
+# zkm
+
+zkm/*
+!zkm/ZKM.jar
+!zkm/ZKM-cracked.jar
+ZKM_log.txt
+ZKM_TrimLog.txt
+
+!jnic/jnic*.jar
+jnic/*
+
+tmp*
+net/minecraft
+com/mojang
+/src/main/java/me/hackware/graphify-out
+graphify-out/graph.json
+graphify-out/GRAPH_REPORT.md
+/graphify-out
+
+logs/

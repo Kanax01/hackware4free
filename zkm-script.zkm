@@ -1,0 +1,41 @@
+// ── Zelix KlassMaster obfuscation script for Hackware ──
+// Run after ProGuard: ProGuard handles shrinking/renaming, ZKM adds
+// flow obfuscation, string encryption, and reference obfuscation.
+
+// Classpath for resolution (JDK + compile deps, injected by Gradle)
+classpath CLASSPATH_PLACEHOLDER;
+
+// Input jar (ProGuard output)
+// Ignore references to Minecraft intermediary classes (mixins use them at runtime)
+ignoreMissingReferences *.* *(*) and
+                        *.* *;
+open INPUT_JAR_PLACEHOLDER;
+
+// ── Name‐obfuscation exclusions ──
+// ProGuard already renamed everything; tell ZKM not to rename at all.
+exclude *. and            //all packages
+        *.* and           //all classes
+        *.* * and         //all fields
+        *.* *(*);         //all methods
+
+// ── Trim exclusions ──
+// ProGuard already shrunk; skip trimming entirely.
+trimExclude *.*;
+
+// ── Fixed classes ──
+// Mixin classes must be completely untouched — any bytecode modification
+// (flow obfuscation, string encryption, reference obfuscation, etc.)
+// can cause "Illegal classload request" errors from the mixin system.
+FIXED_CLASSES_STATEMENT
+
+// ── Run obfuscation ──
+obfuscate obfuscateFlow=aggressive
+          encryptStringLiterals=aggressive
+          encryptIntegerConstants=aggressive
+          exceptionObfuscation=heavy
+          obfuscateReferences=normal
+          lineNumbers=delete
+          localVariables=delete;
+
+// ── Save output ──
+saveAll OUTPUT_JAR_PLACEHOLDER;

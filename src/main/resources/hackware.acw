@@ -1,0 +1,137 @@
+accessWidener v1 named
+
+mutable field net/minecraft/client/gui/screens/Screen title Lnet/minecraft/network/chat/Component;
+
+# ─── ClientInput.moveVector (accessed from KeyboardInput mixin) ───
+accessible field net/minecraft/client/player/ClientInput moveVector Lnet/minecraft/world/phys/Vec2;
+mutable field net/minecraft/client/player/ClientInput moveVector Lnet/minecraft/world/phys/Vec2;
+
+# ─── Session fields (for account switching) ───
+accessible field net/minecraft/client/Minecraft user Lnet/minecraft/client/User;
+mutable field net/minecraft/client/Minecraft user Lnet/minecraft/client/User;
+
+accessible field net/minecraft/client/Minecraft services Lnet/minecraft/server/Services;
+mutable field net/minecraft/client/Minecraft services Lnet/minecraft/server/Services;
+
+accessible field net/minecraft/client/Minecraft userApiService Lcom/mojang/authlib/minecraft/UserApiService;
+mutable field net/minecraft/client/Minecraft userApiService Lcom/mojang/authlib/minecraft/UserApiService;
+
+accessible field net/minecraft/client/Minecraft profileKeyPairManager Lnet/minecraft/client/multiplayer/ProfileKeyPairManager;
+mutable field net/minecraft/client/Minecraft profileKeyPairManager Lnet/minecraft/client/multiplayer/ProfileKeyPairManager;
+
+accessible field net/minecraft/client/Minecraft playerSocialManager Lnet/minecraft/client/gui/screens/social/PlayerSocialManager;
+mutable field net/minecraft/client/Minecraft playerSocialManager Lnet/minecraft/client/gui/screens/social/PlayerSocialManager;
+
+accessible field net/minecraft/client/Minecraft reportingContext Lnet/minecraft/client/multiplayer/chat/report/ReportingContext;
+
+accessible field net/minecraft/client/Minecraft profileFuture Ljava/util/concurrent/CompletableFuture;
+mutable field net/minecraft/client/Minecraft profileFuture Ljava/util/concurrent/CompletableFuture;
+
+accessible field net/minecraft/client/Minecraft skinManager Lnet/minecraft/client/resources/SkinManager;
+mutable field net/minecraft/client/Minecraft skinManager Lnet/minecraft/client/resources/SkinManager;
+
+# ─── SkinManager internals (for skin cache path) ───
+accessible field net/minecraft/client/resources/SkinManager skinTextures Lnet/minecraft/client/resources/SkinManager$TextureCache;
+accessible field net/minecraft/client/resources/SkinManager$TextureCache root Ljava/nio/file/Path;
+
+# ─── LocalPlayer internals (for rotation spoofing) ───
+accessible field net/minecraft/client/player/LocalPlayer xRotLast F
+mutable field net/minecraft/client/player/LocalPlayer xRotLast F
+
+# ─── DeltaTracker.Timer internals (for timer multiplier) ───
+accessible class net/minecraft/client/DeltaTracker$Timer
+accessible field net/minecraft/client/DeltaTracker$Timer msPerTick F
+mutable field net/minecraft/client/DeltaTracker$Timer msPerTick F
+
+# ─── LocalPlayer internals (for ChestSwap auto-swap) ───
+accessible field net/minecraft/client/player/LocalPlayer wasFallFlying Z
+
+# ─── Entity internals (for ChestSwap stop-flying detection) ───
+accessible field net/minecraft/world/entity/Entity DATA_SHARED_FLAGS_ID Lnet/minecraft/network/syncher/EntityDataAccessor;
+
+# ─── CommandSuggestions internals (for custom command filler) ───
+accessible field net/minecraft/client/gui/components/CommandSuggestions input Lnet/minecraft/client/gui/components/EditBox;
+accessible field net/minecraft/client/gui/components/CommandSuggestions pendingSuggestions Ljava/util/concurrent/CompletableFuture;
+mutable field net/minecraft/client/gui/components/CommandSuggestions pendingSuggestions Ljava/util/concurrent/CompletableFuture;
+accessible field net/minecraft/client/gui/components/CommandSuggestions keepSuggestions Z
+
+# ─── CommandSuggestions$SuggestionsList internals (for player head rendering) ───
+accessible class net/minecraft/client/gui/components/CommandSuggestions$SuggestionsList
+accessible field net/minecraft/client/gui/components/CommandSuggestions$SuggestionsList rect Lnet/minecraft/client/renderer/Rect2i;
+mutable field net/minecraft/client/gui/components/CommandSuggestions$SuggestionsList rect Lnet/minecraft/client/renderer/Rect2i;
+accessible field net/minecraft/client/gui/components/CommandSuggestions$SuggestionsList suggestionList Ljava/util/List;
+accessible field net/minecraft/client/gui/components/CommandSuggestions$SuggestionsList offset I
+
+# ─── RenderType.create (for Chams custom render types) ───
+accessible method net/minecraft/client/renderer/rendertype/RenderType create (Ljava/lang/String;Lnet/minecraft/client/renderer/rendertype/RenderSetup;)Lnet/minecraft/client/renderer/rendertype/RenderType;
+accessible field net/minecraft/client/renderer/rendertype/RenderType state Lnet/minecraft/client/renderer/rendertype/RenderSetup;
+
+# ─── RenderSetup internals (for Chams layer texture extraction + output target) ───
+accessible field net/minecraft/client/renderer/rendertype/RenderSetup textures Ljava/util/Map;
+accessible field net/minecraft/client/renderer/rendertype/RenderSetup outputTarget Lnet/minecraft/client/renderer/rendertype/OutputTarget;
+accessible class net/minecraft/client/renderer/rendertype/RenderSetup$TextureBinding
+
+# ─── RenderPipeline.shaderDefines (for cloning pipelines with correct defines) ───
+accessible field com/mojang/blaze3d/pipeline/RenderPipeline shaderDefines Lnet/minecraft/client/renderer/ShaderDefines;
+mutable field com/mojang/blaze3d/pipeline/RenderPipeline shaderDefines Lnet/minecraft/client/renderer/ShaderDefines;
+
+# ─── BlockBehaviour internals (for pick-block in MiddleClick) ───
+accessible method net/minecraft/world/level/block/state/BlockBehaviour getCloneItemStack (Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/item/ItemStack;
+
+# ─── KeyMapping internals (for InventoryMove physical key checks) ───
+accessible field net/minecraft/client/KeyMapping key Lcom/mojang/blaze3d/platform/InputConstants$Key;
+
+# ─── MultiPlayerGameMode internals (for sequenced packets) ───
+accessible method net/minecraft/client/multiplayer/MultiPlayerGameMode startPrediction (Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/client/multiplayer/prediction/PredictiveAction;)V
+
+# ─── ClientLevel prediction handler (for raw block-place packets) ───
+accessible method net/minecraft/client/multiplayer/ClientLevel getBlockStatePredictionHandler ()Lnet/minecraft/client/multiplayer/prediction/BlockStatePredictionHandler;
+
+# ─── LocalPlayer last-sent position (for snap rotation PosRot packets) ───
+accessible field net/minecraft/client/player/LocalPlayer xLast D
+accessible field net/minecraft/client/player/LocalPlayer yLast D
+accessible field net/minecraft/client/player/LocalPlayer zLast D
+
+# ─── ChatComponent internals (for keyed/replaceable chat messages) ───
+accessible field net/minecraft/client/gui/components/ChatComponent allMessages Ljava/util/List;
+accessible field net/minecraft/client/gui/components/ChatComponent trimmedMessages Ljava/util/List;
+
+# ─── GuiMessage.Line content (for dynamic timestamp/playerhead rendering) ───
+accessible field net/minecraft/client/GuiMessage$Line content Lnet/minecraft/util/FormattedCharSequence;
+mutable field net/minecraft/client/GuiMessage$Line content Lnet/minecraft/util/FormattedCharSequence;
+
+# ─── Level weather fields (for NoRender weather suppression) ───
+accessible field net/minecraft/world/level/Level rainLevel F
+accessible field net/minecraft/world/level/Level oRainLevel F
+accessible field net/minecraft/world/level/Level thunderLevel F
+accessible field net/minecraft/world/level/Level oThunderLevel F
+
+# ─── Particle fields (for chams particle-type filtering) ───
+accessible field net/minecraft/client/particle/Particle x D
+accessible field net/minecraft/client/particle/Particle y D
+accessible field net/minecraft/client/particle/Particle z D
+accessible field net/minecraft/client/particle/ParticleGroup particles Ljava/util/Queue;
+
+# ─── ItemCombinerMenu access field (for AutoRename anvil position) ───
+accessible field net/minecraft/world/inventory/ItemCombinerMenu access Lnet/minecraft/world/inventory/ContainerLevelAccess;
+
+# ─── ItemStack.item (for ViaTweaks placeholder→upstream rewrite) ───
+mutable field net/minecraft/world/item/ItemStack item Lnet/minecraft/world/item/Item;
+
+# ─── ModelPart internals (for ESP shader visibility-aware walk) ───
+accessible field net/minecraft/client/model/geom/ModelPart cubes Ljava/util/List;
+accessible field net/minecraft/client/model/geom/ModelPart children Ljava/util/Map;
+
+# ─── GameRenderer.renderItemInHand (for hand shader FBO capture re-invocation) ───
+accessible method net/minecraft/client/renderer/GameRenderer renderItemInHand (FZLorg/joml/Matrix4f;)V
+
+# ─── OptionInstance.ValueSet (for FOV slider range extension) ───
+accessible class net/minecraft/client/OptionInstance$ValueSet
+accessible field net/minecraft/client/OptionInstance values Lnet/minecraft/client/OptionInstance$ValueSet;
+mutable field net/minecraft/client/OptionInstance values Lnet/minecraft/client/OptionInstance$ValueSet;
+
+# ─── Better Beacons (flatten effect selection in beacon GUI) ───
+accessible class net/minecraft/client/gui/screens/inventory/BeaconScreen$BeaconButton
+accessible class net/minecraft/client/gui/screens/inventory/BeaconScreen$BeaconPowerButton
+accessible class net/minecraft/client/gui/screens/inventory/BeaconScreen$BeaconConfirmButton
+accessible class net/minecraft/client/gui/screens/inventory/BeaconScreen$BeaconCancelButton

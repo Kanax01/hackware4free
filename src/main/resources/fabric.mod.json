@@ -1,0 +1,49 @@
+{
+    "schemaVersion": 1,
+    "id": "hackware",
+    "version": "${version}",
+    "name": "${archives_base_name}",
+    "icon": "icon.png",
+    "description": "A high-performance, modular client for anarchy servers.",
+    "authors": [
+        "TehPicix",
+        "d.m.t"
+    ],
+    "contact": {
+        "discord": "https://discord.gg/JnfdwSpXCg"
+    },
+    "license": "All Rights Reserved",
+    "environment": "client",
+    "entrypoints": {
+        "client": [
+            "${maven_group}.HackwareClient"
+        ]
+    },
+    "custom": {
+        "hackware": {
+            "session": "{{ TO BE FILLED BY AUTH SERVER }}"
+        },
+        "modmenu": {
+            "parent": "hackware-loader",
+            "update_checker": false,
+            "links": {
+                "modmenu.discord": "https://discord.gg/JnfdwSpXCg"
+            }
+        }
+    },
+    "mixins": [
+        "mixins/hackware.json",
+        "mixins/sodium.json"
+    ],
+    "accessWidener": "hackware.acw",
+    "depends": {
+        "fabricloader": ">=0.18.4",
+        "minecraft": "~1.21.11",
+        "java": ">=21",
+        "fabric-api": "*"
+    },
+    "suggests": {
+        "iris": "*",
+        "sodium": "*"
+    }
+}

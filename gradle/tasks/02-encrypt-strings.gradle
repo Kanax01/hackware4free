@@ -1,0 +1,913 @@
+buildscript {
+	repositories { mavenCentral() }
+	dependencies {
+		classpath 'org.ow2.asm:asm:9.7.1'
+		classpath 'org.ow2.asm:asm-tree:9.7.1'
+		classpath 'org.ow2.asm:asm-commons:9.7.1'
+	}
+}
+
+// ── String encryption (ASM post-processing on ProGuard output) ──
+
+tasks.register("encryptStrings") {
+	group = "obfuscation"
+	description = "Encrypts string literals in the ProGuard-obfuscated jar using ASM."
+	dependsOn(tasks.named("obfuscatedJar"))
+
+	inputs.file(proguardJarOutput)
+	outputs.file(encryptedJarOutput)
+
+	doLast {
+		def inputJar = proguardJarOutput.get().asFile
+		def outputJar = encryptedJarOutput.get().asFile
+
+		// Decryptor class that will be injected into the jar.
+		// Uses a name that blends with ProGuard's Unicode output.
+		def decryptorInternalName = 'me/hackware/client/\u0416\u04161'
+
+		def random = new java.security.SecureRandom()
+		int totalEncrypted = 0
+		int classesModified = 0
+		int totalConcatsDecomposed = 0
+
+		// AES-256-CTR encrypt helper — returns [16B IV][ciphertext]
+		def aesEncrypt = { byte[] data, byte[] key ->
+			byte[] iv = new byte[16]
+			random.nextBytes(iv)
+			def cipher = javax.crypto.Cipher.getInstance('AES/CTR/NoPadding')
+			cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,
+				new javax.crypto.spec.SecretKeySpec(key, 'AES'),
+				new javax.crypto.spec.IvParameterSpec(iv))
+			byte[] enc = cipher.doFinal(data)
+			byte[] result = new byte[16 + enc.length]
+			System.arraycopy(iv, 0, result, 0, 16)
+			System.arraycopy(enc, 0, result, 16, enc.length)
+			return result
+		}
+
+		// Master key for encrypting the lookup table AND deriving per-string keys (random 32 bytes)
+		byte[] masterKey = new byte[32]
+		random.nextBytes(masterKey)
+
+		// Derive a 32-byte per-string AES key via HMAC-SHA256(masterKey, id)
+		def deriveKey = { int id ->
+			byte[] salt = [(byte)((id >> 24) & 0xFF), (byte)((id >> 16) & 0xFF),
+			               (byte)((id >> 8) & 0xFF), (byte)(id & 0xFF)] as byte[]
+			def mac = javax.crypto.Mac.getInstance('HmacSHA256')
+			mac.init(new javax.crypto.spec.SecretKeySpec(masterKey, 'HmacSHA256'))
+			return mac.doFinal(salt)
+		}
+
+		// Helper: emit optimal int-push instruction into an InsnList
+		def pushInt = { org.objectweb.asm.tree.InsnList list, int val ->
+			if (val >= -1 && val <= 5) {
+				list.add(new org.objectweb.asm.tree.InsnNode(org.objectweb.asm.Opcodes.ICONST_0 + val))
+			} else if (val >= -128 && val <= 127) {
+				list.add(new org.objectweb.asm.tree.IntInsnNode(org.objectweb.asm.Opcodes.BIPUSH, val))
+			} else if (val >= -32768 && val <= 32767) {
+				list.add(new org.objectweb.asm.tree.IntInsnNode(org.objectweb.asm.Opcodes.SIPUSH, val))
+			} else {
+				list.add(new org.objectweb.asm.tree.LdcInsnNode(val))
+			}
+		}
+
+		// Map ASM Type → StringBuilder.append descriptor
+		def appendDescForType = { org.objectweb.asm.Type type ->
+			switch (type.sort) {
+				case org.objectweb.asm.Type.BOOLEAN: return '(Z)Ljava/lang/StringBuilder;'
+				case org.objectweb.asm.Type.CHAR:    return '(C)Ljava/lang/StringBuilder;'
+				case org.objectweb.asm.Type.BYTE:
+				case org.objectweb.asm.Type.SHORT:
+				case org.objectweb.asm.Type.INT:     return '(I)Ljava/lang/StringBuilder;'
+				case org.objectweb.asm.Type.LONG:    return '(J)Ljava/lang/StringBuilder;'
+				case org.objectweb.asm.Type.FLOAT:   return '(F)Ljava/lang/StringBuilder;'
+				case org.objectweb.asm.Type.DOUBLE:  return '(D)Ljava/lang/StringBuilder;'
+				default:
+					if (type.descriptor == 'Ljava/lang/String;') return '(Ljava/lang/String;)Ljava/lang/StringBuilder;'
+					return '(Ljava/lang/Object;)Ljava/lang/StringBuilder;'
+			}
+		}
+
+		// Global blob: all encrypted strings from every class concatenated in random order
+		def globalBlob = new ByteArrayOutputStream()
+
+		// Two-pass: first pass collects strings, second pass shuffles + builds blob + patches classes.
+
+		// classInfos: [ [entryName, classBytes, ClassNode, stringEntries], ... ]
+		//   stringEntries: [ [methodNode, ldcNode, encryptedRecord], ... ]
+		//   encryptedRecord: [encBytes, key] – offset assigned after shuffle
+		def classInfos = []
+		// passthrough entries (non-class resources)
+		// passthroughEntries: [ [entryName, byte[]], ... ]
+		def passthroughEntries = []
+
+		// allStringRecords collects every encrypted string for shuffling
+		// each: [encBytes ([16B IV][ciphertext]), aesKey (byte[32]), stringEntryRef]
+		// stringEntryRef = [mn, ldcInsn, blobOffset, opaqueId]
+		def allStringRecords = []
+		def usedOpaqueIds = new HashSet<Integer>()
+		def nextOpaqueId = {
+			while (true) {
+				int id = random.nextInt()
+				if (usedOpaqueIds.add(id)) {
+					return id
+				}
+			}
+		}
+
+		def zin = new java.util.zip.ZipFile(inputJar)
+
+		try {
+			zin.entries().toList().each { entry ->
+				if (entry.isDirectory()) return
+
+				if (!entry.name.endsWith('.class')) {
+					passthroughEntries.add([entry.name, zin.getInputStream(entry).bytes])
+					return
+				}
+
+				def classBytes = zin.getInputStream(entry).bytes
+				def cr = new org.objectweb.asm.ClassReader(classBytes)
+				def cn = new org.objectweb.asm.tree.ClassNode()
+				cr.accept(cn, 0)
+
+				// Keep interfaces in classInfos for enum field reference renaming
+				if ((cn.access & org.objectweb.asm.Opcodes.ACC_INTERFACE) != 0) {
+					classInfos.add([entry.name, classBytes, cn, []])
+					return
+				}
+
+				// Demote static final String ConstantValue fields into <clinit> LDC+PUTSTATIC
+				// so the encryption loop below can see them.
+				def constantFields = cn.fields.findAll { fn ->
+					fn.value instanceof String && (fn.access & org.objectweb.asm.Opcodes.ACC_STATIC) != 0
+				}
+				if (constantFields) {
+					def clinit = cn.methods.find { it.name == '<clinit>' && it.desc == '()V' }
+					if (clinit == null) {
+						clinit = new org.objectweb.asm.tree.MethodNode(
+							org.objectweb.asm.Opcodes.ACC_STATIC, '<clinit>', '()V', null, null)
+						clinit.instructions.add(new org.objectweb.asm.tree.InsnNode(org.objectweb.asm.Opcodes.RETURN))
+						cn.methods.add(clinit)
+					}
+					// Insert LDC+PUTSTATIC at the very beginning of <clinit>
+					def insertPoint = clinit.instructions.first
+					for (def fn : constantFields) {
+						def ldc = new org.objectweb.asm.tree.LdcInsnNode(fn.value)
+						def putstatic = new org.objectweb.asm.tree.FieldInsnNode(
+							org.objectweb.asm.Opcodes.PUTSTATIC, cn.name, fn.name, fn.desc)
+						clinit.instructions.insertBefore(insertPoint, ldc)
+						clinit.instructions.insertBefore(insertPoint, putstatic)
+						fn.value = null // clear ConstantValue attribute
+					}
+				}
+
+				// ── StringConcatFactory decomposition ──
+				// Java 9+ compiles "a" + b + "c" into:
+				//   invokedynamic makeConcatWithConstants(T)String  [template="a\u0001c"]
+				// The template string is a bootstrap arg, invisible to our LDC encryption.
+				// Decompose into StringBuilder chains so literal parts become encryptable LDCs.
+				int concatDecomposed = 0
+				for (def mn : cn.methods) {
+					def insns = mn.instructions
+					for (int i = 0; i < insns.size(); i++) {
+						def insn = insns.get(i)
+						if (!(insn instanceof org.objectweb.asm.tree.InvokeDynamicInsnNode)) continue
+						if (insn.bsm.owner != 'java/lang/invoke/StringConcatFactory') continue
+						if (insn.name != 'makeConcatWithConstants') continue
+						if (insn.bsmArgs.length < 1 || !(insn.bsmArgs[0] instanceof String)) continue
+
+						String template = (String) insn.bsmArgs[0]
+
+						// Parse template: \u0001 = arg placeholder, \u0002 = const placeholder
+						def segments = [] // each: ['literal',string] | ['arg',index] | ['const',bsmIndex]
+						int argCounter = 0
+						int constCounter = 1 // bsmArgs[0] is template; constants start at [1]
+						def litBuf = new StringBuilder()
+						for (int c = 0; c < template.length(); c++) {
+							char ch = template.charAt(c)
+							if (ch == '\u0001') {
+								if (litBuf.length() > 0) { segments.add(['literal', litBuf.toString()]); litBuf.setLength(0) }
+								segments.add(['arg', argCounter++])
+							} else if (ch == '\u0002') {
+								if (litBuf.length() > 0) { segments.add(['literal', litBuf.toString()]); litBuf.setLength(0) }
+								segments.add(['const', constCounter++])
+							} else {
+								litBuf.append(ch)
+							}
+						}
+						if (litBuf.length() > 0) segments.add(['literal', litBuf.toString()])
+
+						// Only transform if there are literal parts to encrypt
+						if (!segments.any { it[0] == 'literal' }) continue
+
+						def argTypes = org.objectweb.asm.Type.getArgumentTypes(insn.desc)
+
+						// Allocate local var slots to save stack args
+						int baseSlot = mn.maxLocals
+						int[] argSlots = new int[argTypes.length]
+						for (int a = 0; a < argTypes.length; a++) {
+							argSlots[a] = baseSlot
+							baseSlot += argTypes[a].size
+						}
+						mn.maxLocals = baseSlot
+
+						def il = new org.objectweb.asm.tree.InsnList()
+
+						// Save stack args to locals (top of stack = last arg)
+						for (int a = argTypes.length - 1; a >= 0; a--) {
+							il.add(new org.objectweb.asm.tree.VarInsnNode(
+								argTypes[a].getOpcode(org.objectweb.asm.Opcodes.ISTORE), argSlots[a]))
+						}
+
+						// new StringBuilder()
+						il.add(new org.objectweb.asm.tree.TypeInsnNode(
+							org.objectweb.asm.Opcodes.NEW, 'java/lang/StringBuilder'))
+						il.add(new org.objectweb.asm.tree.InsnNode(org.objectweb.asm.Opcodes.DUP))
+						il.add(new org.objectweb.asm.tree.MethodInsnNode(
+							org.objectweb.asm.Opcodes.INVOKESPECIAL, 'java/lang/StringBuilder',
+							'<init>', '()V', false))
+
+						for (def seg : segments) {
+							if (seg[0] == 'literal') {
+								il.add(new org.objectweb.asm.tree.LdcInsnNode(seg[1]))
+								il.add(new org.objectweb.asm.tree.MethodInsnNode(
+									org.objectweb.asm.Opcodes.INVOKEVIRTUAL, 'java/lang/StringBuilder',
+									'append', '(Ljava/lang/String;)Ljava/lang/StringBuilder;', false))
+							} else if (seg[0] == 'arg') {
+								int ai = (int) seg[1]
+								def type = argTypes[ai]
+								il.add(new org.objectweb.asm.tree.VarInsnNode(
+									type.getOpcode(org.objectweb.asm.Opcodes.ILOAD), argSlots[ai]))
+								il.add(new org.objectweb.asm.tree.MethodInsnNode(
+									org.objectweb.asm.Opcodes.INVOKEVIRTUAL, 'java/lang/StringBuilder',
+									'append', appendDescForType(type), false))
+							} else if (seg[0] == 'const') {
+								def cval = insn.bsmArgs[(int) seg[1]]
+								il.add(new org.objectweb.asm.tree.LdcInsnNode(cval))
+								String appendDesc = (cval instanceof String)
+									? '(Ljava/lang/String;)Ljava/lang/StringBuilder;'
+									: '(Ljava/lang/Object;)Ljava/lang/StringBuilder;'
+								il.add(new org.objectweb.asm.tree.MethodInsnNode(
+									org.objectweb.asm.Opcodes.INVOKEVIRTUAL, 'java/lang/StringBuilder',
+									'append', appendDesc, false))
+							}
+						}
+
+						// .toString()
+						il.add(new org.objectweb.asm.tree.MethodInsnNode(
+							org.objectweb.asm.Opcodes.INVOKEVIRTUAL, 'java/lang/StringBuilder',
+							'toString', '()Ljava/lang/String;', false))
+
+						insns.insert(insn, il)
+						insns.remove(insn)
+						concatDecomposed++
+					}
+				}
+				totalConcatsDecomposed += concatDecomposed
+
+				// Collect all string LDCs — encrypt bytes but don't assign blob offsets yet
+				def stringEntries = []
+
+				for (def mn : cn.methods) {
+					def insns = mn.instructions
+					for (int i = 0; i < insns.size(); i++) {
+						def insn = insns.get(i)
+						if (insn instanceof org.objectweb.asm.tree.LdcInsnNode
+								&& insn.cst instanceof String) {
+							String original = (String) insn.cst
+							if (original.isEmpty()) continue
+
+							byte[] utf8 = original.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+							if (utf8.length + 16 > 0xFFFF) continue // +16 for AES IV
+
+							// AES-256-CTR encrypt with HMAC-SHA256 derived key
+							int opaqueId = nextOpaqueId()
+							byte[] aesKey = deriveKey(opaqueId)
+							byte[] encBytes = aesEncrypt(utf8, aesKey)
+
+							// stringEntry: [methodNode, ldcNode, blob offset placeholder, opaqueId]
+							def se = [mn, insn, -1, opaqueId]
+							stringEntries.add(se)
+							allStringRecords.add([encBytes, aesKey, se])
+						}
+					}
+				}
+
+				// All non-excluded classes go to classInfos (needed for enum field reference renaming)
+				classInfos.add([entry.name, classBytes, cn, stringEntries])
+			}
+		} finally {
+			zin.close()
+		}
+
+		// ── Enum constant name obfuscation ──
+		// Rename enum constant fields and their name strings, inject $DN (display names) field.
+		def enumRenames = [:] // "owner.oldField.desc" → newName
+		def genEnumName = { int idx ->
+			if (idx < 26) return String.valueOf((char)(('a' as char) + idx))
+			return 'e' + idx
+		}
+		// Build a map from LDC node identity → allStringRecords entry (for re-encrypting)
+		def recordByLdc = new IdentityHashMap()
+		for (def rec : allStringRecords) {
+			recordByLdc[rec[2][1]] = rec // rec[2] = stringEntry = [mn, ldcInsn, offset, opaqueId]; rec[2][1] = ldcInsn
+		}
+		// Helper to re-encrypt a record after changing its string (keeps same RC4 key)
+		def reencryptRecord = { rec, String newStr ->
+			byte[] utf8 = newStr.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+			byte[] k = (byte[]) rec[1]
+			rec[0] = aesEncrypt(utf8, k)
+		}
+		// Helper to create an encrypted record for a new LDC
+		def makeEncryptedEntry = { mn, ldcInsn, String original ->
+			byte[] utf8 = original.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+			int id = nextOpaqueId()
+			byte[] k = deriveKey(id)
+			byte[] enc = aesEncrypt(utf8, k)
+			def se = [mn, ldcInsn, -1, id]
+			allStringRecords.add([enc, k, se])
+			return se
+		}
+
+		int totalEnumConstants = 0
+		for (def ci : classInfos) {
+			def cn = ci[2]
+			if (cn.superName != 'java/lang/Enum') continue
+			// Skip library enums (net.minecraft, etc.)
+			if (cn.name.startsWith('net/') || cn.name.startsWith('com/') || cn.name.startsWith('org/')) continue
+
+			def enumConstFields = cn.fields.findAll { fn ->
+				(fn.access & org.objectweb.asm.Opcodes.ACC_ENUM) != 0
+			}
+			if (enumConstFields.isEmpty()) continue
+
+			def fieldDesc = 'L' + cn.name + ';'
+			int idx = 0
+			def nameMapping = [:] // oldFieldName → newFieldName
+			def origNames = []    // original names in declaration order
+
+			for (def fn : enumConstFields) {
+				def newName = genEnumName(idx++)
+				nameMapping[fn.name] = newName
+				origNames.add(fn.name)
+				enumRenames[cn.name + '.' + fn.name + '.' + fieldDesc] = newName
+			}
+
+			// Replace enum name LDCs in <clinit> by tracing NEW → PUTSTATIC pattern
+			def clinit = cn.methods.find { it.name == '<clinit>' && it.desc == '()V' }
+			if (clinit) {
+				def insns = clinit.instructions
+				org.objectweb.asm.tree.LdcInsnNode pendingNameLdc = null
+				boolean inEnumInit = false
+
+				for (int i = 0; i < insns.size(); i++) {
+					def insn = insns.get(i)
+					if (insn instanceof org.objectweb.asm.tree.TypeInsnNode
+							&& insn.opcode == org.objectweb.asm.Opcodes.NEW
+							&& insn.desc == cn.name) {
+						inEnumInit = true
+						pendingNameLdc = null
+					}
+					if (inEnumInit && insn instanceof org.objectweb.asm.tree.LdcInsnNode
+							&& insn.cst instanceof String && pendingNameLdc == null) {
+						pendingNameLdc = insn
+					}
+					if (inEnumInit && insn instanceof org.objectweb.asm.tree.FieldInsnNode
+							&& insn.opcode == org.objectweb.asm.Opcodes.PUTSTATIC
+							&& insn.desc == fieldDesc && nameMapping.containsKey(insn.name)) {
+						// Found the PUTSTATIC for an enum constant — replace the name LDC
+						if (pendingNameLdc != null) {
+							def newName = nameMapping[insn.name]
+							pendingNameLdc.cst = newName
+							// Re-encrypt if this LDC was already collected in allStringRecords
+							def rec = recordByLdc.get(pendingNameLdc)
+							if (rec != null) {
+								reencryptRecord(rec, newName)
+							}
+						}
+						// Rename the PUTSTATIC field reference
+						insn.name = nameMapping[insn.name]
+						inEnumInit = false
+						pendingNameLdc = null
+					}
+				}
+
+				// Inject $DN (display names) field initialization at the end of <clinit>
+				// $DN = new String[N];
+				// $DN[0] = "ORIGINAL_A";  (these LDCs get encrypted by the normal pass)
+				// $DN[1] = "ORIGINAL_B";
+				// ...
+				def retInsn = null
+				for (int i = insns.size() - 1; i >= 0; i--) {
+					if (insns.get(i).opcode == org.objectweb.asm.Opcodes.RETURN) {
+						retInsn = insns.get(i)
+						break
+					}
+				}
+				if (retInsn != null) {
+					def initCode = new org.objectweb.asm.tree.InsnList()
+					pushInt(initCode, origNames.size())
+					initCode.add(new org.objectweb.asm.tree.TypeInsnNode(
+						org.objectweb.asm.Opcodes.ANEWARRAY, "java/lang/String"))
+					initCode.add(new org.objectweb.asm.tree.FieldInsnNode(
+						org.objectweb.asm.Opcodes.PUTSTATIC, cn.name, '$DN', '[Ljava/lang/String;'))
+
+					for (int i = 0; i < origNames.size(); i++) {
+						initCode.add(new org.objectweb.asm.tree.FieldInsnNode(
+							org.objectweb.asm.Opcodes.GETSTATIC, cn.name, '$DN', '[Ljava/lang/String;'))
+						pushInt(initCode, i)
+						def nameLdc = new org.objectweb.asm.tree.LdcInsnNode(origNames[i])
+						initCode.add(nameLdc)
+						initCode.add(new org.objectweb.asm.tree.InsnNode(org.objectweb.asm.Opcodes.AASTORE))
+						// Add to allStringRecords so the LDC gets encrypted
+						def se = makeEncryptedEntry(clinit, nameLdc, origNames[i])
+						ci[3].add(se)
+					}
+					clinit.instructions.insertBefore(retInsn, initCode)
+				}
+			}
+
+			// Rename the actual FieldNode names
+			for (def fn : enumConstFields) {
+				fn.name = nameMapping[fn.name]
+			}
+
+			// Add synthetic $DN field to the enum class
+			cn.fields.add(new org.objectweb.asm.tree.FieldNode(
+				org.objectweb.asm.Opcodes.ACC_PRIVATE | org.objectweb.asm.Opcodes.ACC_STATIC
+					| org.objectweb.asm.Opcodes.ACC_FINAL | org.objectweb.asm.Opcodes.ACC_SYNTHETIC,
+				'$DN', '[Ljava/lang/String;', null, null))
+			totalEnumConstants += origNames.size()
+		}
+
+		// ── Mixin member prefix obfuscation ──
+		// Replace hackware$ / HACKWARE$ prefixed field/method names with opaque names.
+		// Also catches lambda synthetic methods (lambda$hackware$...) and duck interfaces
+		// outside the mixin package that define hackware$-prefixed methods.
+		// Two-pass: first assign a single new name per unique name+desc (so that a
+		// duck interface and the mixin implementing it share the same new name),
+		// then apply renames and build the owner-qualified lookup maps.
+		def mixinFieldRenames = [:] // "owner.oldName.desc" → newName
+		def mixinMethodRenames = [:] // "owner.oldName.desc" → newName
+		int mixinRenameIdx = 0
+		int totalMixinMembers = 0
+		// Pass 1: collect unique name.desc → single new name
+		def mixinFieldNameMap = [:] // "oldName.desc" → newName
+		def mixinMethodNameMap = [:] // "oldName.desc" → newName
+		for (def ci : classInfos) {
+			def cn = ci[2]
+			if (cn.name.startsWith('net/') || cn.name.startsWith('com/') || cn.name.startsWith('org/')) continue
+			for (def fn : cn.fields) {
+				if (fn.name.contains('hackware\$') || fn.name.contains('HACKWARE\$')) {
+					def ndKey = fn.name + '.' + fn.desc
+					if (!mixinFieldNameMap.containsKey(ndKey)) {
+						mixinFieldNameMap[ndKey] = 'm\$' + genEnumName(mixinRenameIdx++)
+					}
+				}
+			}
+			for (def mn : cn.methods) {
+				if (mn.name.contains('hackware\$') || mn.name.contains('HACKWARE\$')) {
+					def ndKey = mn.name + '.' + mn.desc
+					if (!mixinMethodNameMap.containsKey(ndKey)) {
+						mixinMethodNameMap[ndKey] = 'm\$' + genEnumName(mixinRenameIdx++)
+					}
+				}
+			}
+		}
+		// Pass 2: apply renames using the consistent name map
+		for (def ci : classInfos) {
+			def cn = ci[2]
+			if (cn.name.startsWith('net/') || cn.name.startsWith('com/') || cn.name.startsWith('org/')) continue
+			for (def fn : cn.fields) {
+				if (fn.name.contains('hackware\$') || fn.name.contains('HACKWARE\$')) {
+					def newName = mixinFieldNameMap[fn.name + '.' + fn.desc]
+					mixinFieldRenames[cn.name + '.' + fn.name + '.' + fn.desc] = newName
+					fn.name = newName
+					totalMixinMembers++
+				}
+			}
+			for (def mn : cn.methods) {
+				if (mn.name.contains('hackware\$') || mn.name.contains('HACKWARE\$')) {
+					def newName = mixinMethodNameMap[mn.name + '.' + mn.desc]
+					mixinMethodRenames[cn.name + '.' + mn.name + '.' + mn.desc] = newName
+					mn.name = newName
+					totalMixinMembers++
+				}
+			}
+		}
+		if (totalMixinMembers > 0) {
+			println "[encryptStrings] obfuscated ${totalMixinMembers} mixin member names"
+		}
+
+		// Build fallback name+desc map for inherited interface methods.
+		// Call sites may reference a subinterface as owner, but the method is
+		// declared in a superinterface. The exact owner.name.desc key won't match,
+		// so we fall back to name.desc lookup.
+		def mixinMethodByNameDesc = [:]
+		mixinMethodRenames.each { key, newName ->
+			def dot1 = key.indexOf('.')
+			def nameDesc = key.substring(dot1 + 1) // "name.desc"
+			mixinMethodByNameDesc[nameDesc] = newName
+		}
+
+		// Apply enum field renames + mixin member renames across ALL classes
+		if (enumRenames || mixinFieldRenames || mixinMethodRenames) {
+			// Build per-descriptor rename map: "Lcom/example/MyEnum;" → { "OLD" → "new" }
+			def enumRenamesByDesc = [:] // descriptor → [oldName → newName]
+			enumRenames.each { key, newName ->
+				// key = "owner.oldField.Lowner;"
+				def parts = key.split('\\.')
+				def desc = parts[2]
+				def oldField = parts[1]
+				enumRenamesByDesc.computeIfAbsent(desc) { [:] }[oldField] = newName
+			}
+
+			// Recursive helper to patch enum references inside annotation values
+			def patchAnnotationValue
+			patchAnnotationValue = { Object val ->
+				if (val instanceof String[]) {
+					// Enum constant reference: [descriptor, constantName]
+					String[] arr = val
+					def map = enumRenamesByDesc[arr[0]]
+					if (map != null && map.containsKey(arr[1])) {
+						arr[1] = map[arr[1]]
+					}
+				} else if (val instanceof org.objectweb.asm.tree.AnnotationNode) {
+					def an = val
+					if (an.values != null) {
+						for (int i = 1; i < an.values.size(); i += 2) {
+							patchAnnotationValue(an.values.get(i))
+						}
+					}
+				} else if (val instanceof List) {
+					for (def item : val) {
+						patchAnnotationValue(item)
+					}
+				}
+			}
+			def patchAnnotations = { List<org.objectweb.asm.tree.AnnotationNode> anns ->
+				if (anns == null) return
+				for (def an : anns) {
+					if (an.values != null) {
+						for (int i = 1; i < an.values.size(); i += 2) {
+							patchAnnotationValue(an.values.get(i))
+						}
+					}
+				}
+			}
+
+			for (def ci : classInfos) {
+				def cn = ci[2]
+				for (def mn : cn.methods) {
+					for (int i = 0; i < mn.instructions.size(); i++) {
+						def insn = mn.instructions.get(i)
+						if (insn instanceof org.objectweb.asm.tree.FieldInsnNode) {
+							def key = insn.owner + '.' + insn.name + '.' + insn.desc
+							if (enumRenames.containsKey(key)) {
+								insn.name = enumRenames[key]
+							}
+							if (mixinFieldRenames.containsKey(key)) {
+								insn.name = mixinFieldRenames[key]
+							}
+						}
+						if (insn instanceof org.objectweb.asm.tree.MethodInsnNode) {
+							def key = insn.owner + '.' + insn.name + '.' + insn.desc
+							if (mixinMethodRenames.containsKey(key)) {
+								insn.name = mixinMethodRenames[key]
+							} else {
+								// Fallback for inherited interface methods (owner is a subtype)
+								def ndKey = insn.name + '.' + insn.desc
+								if (mixinMethodByNameDesc.containsKey(ndKey)) {
+									insn.name = mixinMethodByNameDesc[ndKey]
+								}
+							}
+						}
+						// Patch InvokeDynamic bootstrap args (lambda method handles)
+						if (insn instanceof org.objectweb.asm.tree.InvokeDynamicInsnNode) {
+							for (int b = 0; b < insn.bsmArgs.length; b++) {
+								def arg = insn.bsmArgs[b]
+								if (arg instanceof org.objectweb.asm.Handle) {
+									def hKey = arg.owner + '.' + arg.name + '.' + arg.desc
+									if (mixinMethodRenames.containsKey(hKey)) {
+										insn.bsmArgs[b] = new org.objectweb.asm.Handle(
+											arg.tag, arg.owner, mixinMethodRenames[hKey],
+											arg.desc, arg.isInterface())
+									} else {
+										def ndKey = arg.name + '.' + arg.desc
+										if (mixinMethodByNameDesc.containsKey(ndKey)) {
+											insn.bsmArgs[b] = new org.objectweb.asm.Handle(
+												arg.tag, arg.owner, mixinMethodByNameDesc[ndKey],
+												arg.desc, arg.isInterface())
+										}
+									}
+								}
+							}
+						}
+					}
+					// Patch method annotations (enum values in annotations)
+					patchAnnotations(mn.visibleAnnotations)
+					patchAnnotations(mn.invisibleAnnotations)
+					if (mn.annotationDefault != null) {
+						patchAnnotationValue(mn.annotationDefault)
+					}
+					if (mn.visibleParameterAnnotations != null) {
+						for (def paramAnns : mn.visibleParameterAnnotations) {
+							patchAnnotations(paramAnns)
+						}
+					}
+					if (mn.invisibleParameterAnnotations != null) {
+						for (def paramAnns : mn.invisibleParameterAnnotations) {
+							patchAnnotations(paramAnns)
+						}
+					}
+				}
+				// Patch class-level annotations
+				patchAnnotations(cn.visibleAnnotations)
+				patchAnnotations(cn.invisibleAnnotations)
+				// Patch EnclosingMethod attribute for inner classes
+				if (cn.outerMethod != null && cn.outerClass != null) {
+					def emKey = cn.outerClass + '.' + cn.outerMethod + '.' + cn.outerMethodDesc
+					if (mixinMethodRenames.containsKey(emKey)) {
+						cn.outerMethod = mixinMethodRenames[emKey]
+					} else {
+						def ndKey = cn.outerMethod + '.' + cn.outerMethodDesc
+						if (mixinMethodByNameDesc.containsKey(ndKey)) {
+							cn.outerMethod = mixinMethodByNameDesc[ndKey]
+						}
+					}
+				}
+				// Patch field-level annotations
+				for (def fn : cn.fields) {
+					patchAnnotations(fn.visibleAnnotations)
+					patchAnnotations(fn.invisibleAnnotations)
+				}
+			}
+			if (enumRenames) {
+				println "[encryptStrings] obfuscated ${totalEnumConstants} enum constants"
+			}
+		}
+
+		// Shuffle all string records and build the blob in random order
+		Collections.shuffle(allStringRecords, random)
+		for (def rec : allStringRecords) {
+			byte[] encBytes = rec[0]
+			def se = rec[2]
+			se[2] = globalBlob.size()  // assign the actual blob offset
+			globalBlob.write(encBytes)
+		}
+
+		// Build lookup table: sorted by opaque ID
+		// Each entry: [4B id][4B offset][2B length] = 10 bytes (key derived at runtime)
+		def tableEntries = allStringRecords.collect { rec ->
+			def se = rec[2]
+			int id = (int) se[3]
+			int offset = (int) se[2]
+			int len = ((byte[]) rec[0]).length
+			def entry = new byte[10]
+			entry[0] = (byte)((id >> 24) & 0xFF)
+			entry[1] = (byte)((id >> 16) & 0xFF)
+			entry[2] = (byte)((id >> 8) & 0xFF)
+			entry[3] = (byte)(id & 0xFF)
+			entry[4] = (byte)((offset >> 24) & 0xFF)
+			entry[5] = (byte)((offset >> 16) & 0xFF)
+			entry[6] = (byte)((offset >> 8) & 0xFF)
+			entry[7] = (byte)(offset & 0xFF)
+			entry[8] = (byte)((len >> 8) & 0xFF)
+			entry[9] = (byte)(len & 0xFF)
+			return [id, entry]
+		}
+		// Sort by ID (unsigned compare for consistent binary search)
+		tableEntries.sort { a, b -> Integer.compareUnsigned((int) a[0], (int) b[0]) }
+
+		// Flatten to single byte array: [4B count][entries...]
+		def tableSize = 4 + tableEntries.size() * 10
+		def tableBytes = new byte[tableSize]
+		int numEntries = tableEntries.size()
+		tableBytes[0] = (byte)((numEntries >> 24) & 0xFF)
+		tableBytes[1] = (byte)((numEntries >> 16) & 0xFF)
+		tableBytes[2] = (byte)((numEntries >> 8) & 0xFF)
+		tableBytes[3] = (byte)(numEntries & 0xFF)
+		for (int i = 0; i < tableEntries.size(); i++) {
+			System.arraycopy((byte[]) tableEntries[i][1], 0, tableBytes, 4 + i * 10, 10)
+		}
+
+		// AES-256-CTR encrypt the table with master key
+		byte[] encryptedTable = aesEncrypt(tableBytes, masterKey)
+
+		// Now write the output jar
+		def zout = new java.util.zip.ZipOutputStream(new FileOutputStream(outputJar))
+
+		try {
+			// Write pass-through entries
+			for (def pt : passthroughEntries) {
+				zout.putNextEntry(new java.util.zip.ZipEntry(pt[0]))
+				zout.write(pt[1])
+				zout.closeEntry()
+			}
+
+			// Patch and write modified classes
+			for (def ci : classInfos) {
+				def entryName = ci[0]
+				def cn = ci[2]
+				def stringEntries = ci[3]
+
+				int classStrings = 0
+				for (def se : stringEntries) {
+					def mn = se[0]
+					def ldcInsn = se[1]
+					int opaqueId = (int) se[3]
+
+					// Replace LDC with: invokestatic ЖЖ1.d(opaqueId) → String
+					def patch = new org.objectweb.asm.tree.InsnList()
+					pushInt(patch, opaqueId)
+					patch.add(new org.objectweb.asm.tree.MethodInsnNode(
+						org.objectweb.asm.Opcodes.INVOKESTATIC,
+						decryptorInternalName, "d",
+						"(I)Ljava/lang/String;", false))
+
+					mn.instructions.insert(ldcInsn, patch)
+					mn.instructions.remove(ldcInsn)
+					classStrings++
+				}
+
+				totalEncrypted += classStrings
+				if (classStrings > 0) classesModified++
+
+				def cw = new org.objectweb.asm.ClassWriter(org.objectweb.asm.ClassWriter.COMPUTE_MAXS)
+				cn.accept(cw)
+
+				zout.putNextEntry(new java.util.zip.ZipEntry(entryName))
+				zout.write(cw.toByteArray())
+				zout.closeEntry()
+			}
+
+			// Build combined resource: [4B table_size][encrypted_table][blob_data]
+			def blobBytes = globalBlob.toByteArray()
+			def combined = new ByteArrayOutputStream(4 + encryptedTable.length + blobBytes.length)
+			int etLen = encryptedTable.length
+			combined.write((etLen >> 24) & 0xFF)
+			combined.write((etLen >> 16) & 0xFF)
+			combined.write((etLen >> 8) & 0xFF)
+			combined.write(etLen & 0xFF)
+			combined.write(encryptedTable)
+			combined.write(blobBytes)
+			def combinedBytes = combined.toByteArray()
+
+			def digest = java.security.MessageDigest.getInstance('SHA-256').digest(combinedBytes)
+			def datResourceName = String.format('%02x%02x%02x%02x', digest[0] & 0xFF, digest[1] & 0xFF, digest[2] & 0xFF, digest[3] & 0xFF) + '.dat'
+
+			zout.putNextEntry(new java.util.zip.ZipEntry(datResourceName))
+			zout.write(combinedBytes)
+			zout.closeEntry()
+
+			// ── Compile and inject decryptor class ──
+			// Generate Java source for the decryptor with baked-in resource names and master key
+			def masterKeyLiteral = masterKey.collect { String.valueOf((int)(it & 0xFF)) }.join(', ')
+			def tmpDecDir = layout.buildDirectory.dir("tmp/decryptor").get().asFile
+			def tmpDecSrcDir = new File(tmpDecDir, "src/me/hackware/client")
+			def tmpDecOutDir = new File(tmpDecDir, "out")
+			tmpDecSrcDir.mkdirs()
+			tmpDecOutDir.mkdirs()
+
+			def decSrcFile = new File(tmpDecSrcDir, "Decryptor.java")
+			decSrcFile.setText("""\
+package me.hackware.client;
+import java.nio.charset.StandardCharsets;
+import javax.crypto.Cipher;
+import javax.crypto.Mac;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+public final class Decryptor {
+    private static final byte[] d;
+    private static final byte[] t;
+    private static final int[] MK = {${masterKeyLiteral}};
+    private static final byte[] K;
+    static {
+        try {
+            byte[] mk = new byte[MK.length];
+            for (int i = 0; i < MK.length; i++) mk[i] = (byte) MK[i];
+            K = mk;
+            byte[] raw = Decryptor.class.getResourceAsStream("/${datResourceName}").readAllBytes();
+            int ts = ((raw[0]&0xFF)<<24)|((raw[1]&0xFF)<<16)|((raw[2]&0xFF)<<8)|(raw[3]&0xFF);
+            byte[] iv = new byte[16];
+            System.arraycopy(raw, 4, iv, 0, 16);
+            byte[] etc = new byte[ts - 16];
+            System.arraycopy(raw, 20, etc, 0, ts - 16);
+            Cipher c = Cipher.getInstance("AES/CTR/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(mk, "AES"), new IvParameterSpec(iv));
+            t = c.doFinal(etc);
+            int blobOff = 4 + ts;
+            d = new byte[raw.length - blobOff];
+            System.arraycopy(raw, blobOff, d, 0, d.length);
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+    private static byte[] dk(int id) {
+        try {
+            byte[] salt = {(byte)((id>>24)&0xFF),(byte)((id>>16)&0xFF),(byte)((id>>8)&0xFF),(byte)(id&0xFF)};
+            Mac m = Mac.getInstance("HmacSHA256");
+            m.init(new SecretKeySpec(K, "HmacSHA256"));
+            return m.doFinal(salt);
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+    private static final String[] cache;
+    static {
+        int n = ((t[0]&0xFF)<<24)|((t[1]&0xFF)<<16)|((t[2]&0xFF)<<8)|(t[3]&0xFF);
+        cache = new String[n];
+    }
+    public static String d(int id) {
+        byte[] tb = t;
+        byte[] pool = d;
+        int n = cache.length;
+        int lo = 0, hi = n - 1;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            int base = 4 + mid * 10;
+            int midId = ((tb[base]&0xFF)<<24)|((tb[base+1]&0xFF)<<16)|((tb[base+2]&0xFF)<<8)|(tb[base+3]&0xFF);
+            int cmp = Integer.compareUnsigned(midId, id);
+            if (cmp < 0) { lo = mid + 1; continue; }
+            if (cmp > 0) { hi = mid - 1; continue; }
+            String s = cache[mid];
+            if (s != null) return s;
+            int offset = ((tb[base+4]&0xFF)<<24)|((tb[base+5]&0xFF)<<16)|((tb[base+6]&0xFF)<<8)|(tb[base+7]&0xFF);
+            int len = ((tb[base+8]&0xFF)<<8)|(tb[base+9]&0xFF);
+            try {
+                byte[] iv = new byte[16];
+                System.arraycopy(pool, offset, iv, 0, 16);
+                byte[] enc = new byte[len - 16];
+                System.arraycopy(pool, offset + 16, enc, 0, len - 16);
+                Cipher c = Cipher.getInstance("AES/CTR/NoPadding");
+                c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(dk(id), "AES"), new IvParameterSpec(iv));
+                s = new String(c.doFinal(enc), StandardCharsets.UTF_8);
+            } catch (Exception e) { throw new RuntimeException(e); }
+            cache[mid] = s;
+            return s;
+        }
+        return null;
+    }
+}
+""", 'UTF-8')
+
+			def compiler = javax.tools.ToolProvider.getSystemJavaCompiler()
+			def diagCollector = new javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>()
+			def fm = compiler.getStandardFileManager(diagCollector, null, java.nio.charset.StandardCharsets.UTF_8)
+			fm.setLocation(javax.tools.StandardLocation.CLASS_OUTPUT, [tmpDecOutDir])
+			def units = fm.getJavaFileObjectsFromFiles([decSrcFile])
+			def compileOk = compiler.getTask(null, fm, diagCollector, ['--release', '21'], null, units).call()
+			fm.close()
+			if (!compileOk) {
+				diagCollector.diagnostics.each { println "[decryptor compile] ${it}" }
+				throw new GradleException("Failed to compile decryptor class")
+			}
+
+			// Read compiled bytes and rename class from Decryptor → ЖЖ1
+			def compiledBytes = new File(tmpDecOutDir, "me/hackware/client/Decryptor.class").bytes
+			def renameCr = new org.objectweb.asm.ClassReader(compiledBytes)
+			def renameCw = new org.objectweb.asm.ClassWriter(0)
+			def oldName = 'me/hackware/client/Decryptor'
+			renameCr.accept(new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9, renameCw) {
+				private String rn(String n) { return n == null ? null : n.replace(oldName, decryptorInternalName) }
+				void visit(int v, int a, String name, String sig, String sup, String[] ifs) {
+					super.visit(v, a, rn(name), sig, sup, ifs)
+				}
+				org.objectweb.asm.FieldVisitor visitField(int a, String name, String desc, String sig, Object val) {
+					return super.visitField(a, name, rn(desc), sig, val)
+				}
+				org.objectweb.asm.MethodVisitor visitMethod(int a, String name, String desc, String sig, String[] ex) {
+					def mv = super.visitMethod(a, name, rn(desc), sig, ex)
+					return new org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM9, mv) {
+						void visitFieldInsn(int op, String owner, String fn, String fd) {
+							super.visitFieldInsn(op, rn(owner), fn, rn(fd))
+						}
+						void visitMethodInsn(int op, String owner, String mn, String md, boolean itf) {
+							super.visitMethodInsn(op, rn(owner), mn, rn(md), itf)
+						}
+						void visitTypeInsn(int op, String type) {
+							super.visitTypeInsn(op, rn(type))
+						}
+						void visitLdcInsn(Object value) {
+							if (value instanceof org.objectweb.asm.Type) {
+								def tp = (org.objectweb.asm.Type) value
+								if (tp.sort == org.objectweb.asm.Type.OBJECT) {
+									value = org.objectweb.asm.Type.getObjectType(rn(tp.internalName))
+								}
+							}
+							super.visitLdcInsn(value)
+						}
+					}
+				}
+			}, 0)
+
+			zout.putNextEntry(new java.util.zip.ZipEntry(decryptorInternalName + ".class"))
+			zout.write(renameCw.toByteArray())
+			zout.closeEntry()
+		} finally {
+			zout.close()
+		}
+
+		if (totalConcatsDecomposed > 0) {
+			println "[encryptStrings] decomposed ${totalConcatsDecomposed} StringConcatFactory calls"
+		}
+		println "[encryptStrings] AES-256-CTR encrypted ${totalEncrypted} strings across ${classesModified} classes, ${allStringRecords.size()} entries → ${outputJar.name}"
+	}
+}

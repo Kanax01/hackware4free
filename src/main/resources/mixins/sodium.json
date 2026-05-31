@@ -1,0 +1,12 @@
+{
+    "required": false,
+    "package": "me.hackware.client.mixin.sodium",
+    "compatibilityLevel": "JAVA_21",
+    "plugin": "me.hackware.client.mixin.sodium.SodiumMixinPlugin",
+    "client": [
+        "SodiumBlockRendererMixin"
+    ],
+    "injectors": {
+        "defaultRequire": 0
+    }
+}

@@ -1,0 +1,87 @@
+config:
+  textScale: 2.0
+elements:
+  - type: LIST
+    gap: 8
+    anchor: TOP_LEFT
+    children:
+      - type: LIST
+        anchor: TOP_LEFT
+        children:
+          - type: LIST
+            gap: 2
+            horizontal: true
+            anchor: TOP_LEFT
+            children:
+              - type: TEXT
+                template: "&#FF0080Hackware &rv{client.version}+{client.commit}"
+              - type: TEXT
+                template: "&7Via &b{via.version}"
+                conditions:
+                  - type: CUSTOM
+                    value: via.enabled
+          - type: TEXT
+            template: "&7Direction: &r{player.direction} ({player.axis})"
+          - type: TEXT
+            template: "&7FPS: &r{fps}"
+          - type: TEXT
+            template: "&7Ping: &r{ping}ms"
+          - type: TEXT
+            template: "&7TPS: &r{tps}"
+          - type: LIST
+            gap: 2
+            horizontal: true
+            anchor: TOP_LEFT
+            children:
+              - type: TEXT
+                template: "&7Speed: &f{round(player.speed, 1)} m/s"
+              - type: TEXT
+                template: ({round(smooth("speed_kmph", player.speed * 3.6, 12), 1)} km/h)
+                conditions:
+                  - type: CUSTOM
+                    value: player.isFlying
+          - type: TEXT
+            template: "&7XYZ: &r{comma(player.pos.x)}&7, &r{comma(player.pos.y)}&7, &r{comma(player.pos.z)}"
+          - type: TEXT
+            template:
+              "&7XZ ({player.oppositePos.dim}): &r{comma(player.oppositePos.x)}&7,
+              &r{comma(player.oppositePos.z)}"
+            conditions:
+              - type: CUSTOM
+                value: player.oppositePos
+      - type: POTION_TIMERS
+        showIcons: true
+        showTitle: true
+        colorMode: POTION_TYPE
+        titleTemplate: "&nEffects&r &7(&r{this.length}&7)"
+        iconSize: 18
+        iconPosition: BEFORE
+        iconSpacing: 2
+      - type: VISUAL_RANGE
+        lineGap: 0
+        showTitle: true
+        titleTemplate: "&nVisual Range&r &7(&r{this.length}&7)"
+        faceSize: 8
+        sortMode: DISTANCE
+        faceGap: 3
+        itemIndent: 0
+      - type: ITEM_RADAR
+        showTitle: true
+        titleTemplate: "&nItem Drops&r &7(&r{this.sum}&7)"
+        showDistance: false
+        maxEntries: 50
+        sortMode: NAME
+        iconSize: 18
+        iconSpacing: 2
+        countColor: AAAAAA
+        lineGap: 0
+      - type: ENTITY_RADAR
+        excludeList: ""
+        showTitle: true
+        titleTemplate: "&nEntities&r &7(&r{this.sum}&7)"
+        itemIndent: 11
+        countColor: AAAAAA
+        showDistance: false
+        showPlayers: false
+        sortMode: NAME
+        lineGap: 0
