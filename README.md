@@ -1,5 +1,7 @@
 # Hackware
 
+> removed sketchy irc
+
 A high-performance, modular client for anarchy servers. Built on Fabric for Minecraft 1.21.11.
 
 ## Requirements

@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * Static ping storage. Rendering is handled by {@code IRC} directly.
+ * Static ping storage for broadcast markers and shared ping events.
  */
 public final class Pings {
 

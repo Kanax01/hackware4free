@@ -20,7 +20,6 @@ import me.hackware.client.systems.config.RelationsConfig;
 import me.hackware.client.systems.config.RelationsConfig.RelationEntry;
 import me.hackware.client.systems.config.RelationsConfig.RelationType;
 import me.hackware.client.systems.modules.categories.client.Colors;
-import me.hackware.client.systems.modules.categories.client.IRC;
 import me.hackware.client.systems.modules.categories.utility.Tablist;
 import me.hackware.client.systems.modules.categories.utility.Tablist.PingMode;
 import net.minecraft.client.Minecraft;
@@ -48,7 +47,7 @@ public class PlayerTabOverlayMixin {
      * 1. Retrieve ALL online players (no vanilla 80-cap)
      * 2. Apply whitelist filtering on the full list
      * 3. Apply the custom size limit
-     * 4. Update IRC extra width for tab overlay rendering
+     * 4. Update extra width for tab overlay rendering
      *
      * @author Hackware
      * @reason Custom tab list filtering and size
@@ -106,7 +105,6 @@ public class PlayerTabOverlayMixin {
                 boolean keep = false;
                 if (tablist.filterFriends.get() && isFriend) keep = true;
                 if (tablist.filterEnemies.get() && isEnemy)  keep = true;
-                if (tablist.filterIrc.get() && IRC.hasPresence(info.getProfile().name())) keep = true;
                 if (tablist.visualRange.get() && inVisualRange) keep = true;
 
                 if (keep) filtered.add(info);
@@ -120,16 +118,16 @@ public class PlayerTabOverlayMixin {
             sorted = sorted.subList(0, limit);
         }
 
-        // Update IRC extra width cache for this frame's player list
+        // Update extra width cache for this frame's player list
         if (active) {
-            tablist.updateIrcExtraWidth(sorted);
+            tablist.updateExtraWidth(sorted);
         }
 
         return sorted;
     }
 
     /**
-     * Widen column width to accommodate IRC presence info (icon + health + totems).
+     * Widen column width to accommodate extra info in the tab list.
      * Redirects the first Font.width(FormattedText) call in render(), which is the
      * per-entry name width used for maxNameWidth in the column width formula.
      */
@@ -137,24 +135,24 @@ public class PlayerTabOverlayMixin {
               at = @At(value = "INVOKE",
                        target = "Lnet/minecraft/client/gui/Font;width(Lnet/minecraft/network/chat/FormattedText;)I",
                        ordinal = 0))
-    private int hackware$widenForIrc(Font font, FormattedText text) {
+    private int hackware$widenForExtraInfo(Font font, FormattedText text) {
         int nameWidth = font.width(text);
         Tablist tablist = Tablist.get();
         if (tablist != null && tablist.isEnabled()) {
-            nameWidth += tablist.getIrcExtraWidth();
+            nameWidth += tablist.getExtraWidth();
         }
         return nameWidth;
     }
 
     /**
      * Hooks into renderPingIcon to:
-     * 1. Render IRC presence info (logo, health, totems) next to connected players.
+     * 1. Render extra player info next to connected players.
      * 2. Replace the vanilla ping bars with numeric text or hide them entirely.
      *
      * Vanilla params: renderPingIcon(GuiGraphics, int columnWidth, int entryX, int entryY, PlayerInfo)
      */
     @Inject(method = "renderPingIcon", at = @At("HEAD"), cancellable = true)
-    private void hackware$renderPingAndIrc(GuiGraphics graphics, int columnWidth,
+    private void hackware$renderPingExtras(GuiGraphics graphics, int columnWidth,
                                            int entryX, int entryY,
                                            PlayerInfo playerInfo,
                                            CallbackInfo ci) {
@@ -173,10 +171,10 @@ public class PlayerTabOverlayMixin {
         }
         // NONE = 0 width
 
-        // Render IRC info to the left of the ping area
-        tablist.renderIrcInfo(graphics, playerInfo, columnWidth, entryX, entryY, pingWidth);
+        // Render extra info to the left of the ping area
+        tablist.renderExtraInfo(graphics, playerInfo, columnWidth, entryX, entryY, pingWidth);
 
-        // Render totem pops for non-IRC players
+        // Render totem pop info for players
         tablist.renderPopInfo(graphics, playerInfo, columnWidth, entryX, entryY, pingWidth);
 
         if (mode == PingMode.BARS) return; // let vanilla draw the default ping bars

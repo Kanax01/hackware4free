@@ -15,7 +15,6 @@ import me.hackware.client.systems.TotemPopTracker;
 import me.hackware.client.systems.cache.SkinCache;
 import me.hackware.client.systems.config.ConfigManager;
 import me.hackware.client.systems.config.RelationsConfig;
-import me.hackware.client.systems.modules.categories.client.IRC;
 import me.hackware.client.systems.modules.categories.render.LogoutSpots;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -33,7 +32,8 @@ import net.minecraft.world.scores.PlayerTeam;
 import net.minecraft.world.scores.Team;
 
 /**
- * HUD element that displays nearby players with faces, health, totems, distance and IRC presence.
+ * HUD element that displays nearby players with faces, health, totems,
+ * distance, and logout spot information.
  */
 public class VisualRangeHud extends ListHud {
 
@@ -52,7 +52,6 @@ public class VisualRangeHud extends ListHud {
     private boolean showHealth = true;
     private boolean showTotems = true;
     private boolean showDistance = true;
-    private boolean showIrcPresence = true;
     private boolean showLogoutSpots = false;
     private int faceSize = 8;
     private int faceGap = 2;
@@ -81,7 +80,6 @@ public class VisualRangeHud extends ListHud {
         showHealth = loadBool(cfg, "showHealth", true);
         showTotems = loadBool(cfg, "showTotems", true);
         showDistance = loadBool(cfg, "showDistance", true);
-        showIrcPresence = loadBool(cfg, "showIrcPresence", true);
         showLogoutSpots = loadBool(cfg, "showLogoutSpots", false);
         showTitle = loadBool(cfg, "showTitle", false);
         titleTemplate = loadString(cfg, "titleTemplate", "Visual Range ({this.length})");
@@ -107,9 +105,6 @@ public class VisualRangeHud extends ListHud {
 
     public boolean isShowDistance() { return showDistance; }
     public void setShowDistance(boolean v) { showDistance = v; save("showDistance", v); }
-
-    public boolean isShowIrcPresence() { return showIrcPresence; }
-    public void setShowIrcPresence(boolean v) { showIrcPresence = v; save("showIrcPresence", v); }
 
     public boolean isShowLogoutSpots() { return showLogoutSpots; }
     public void setShowLogoutSpots(boolean v) { showLogoutSpots = v; save("showLogoutSpots", v); }
@@ -152,23 +147,10 @@ public class VisualRangeHud extends ListHud {
             float health = player.getHealth();
             float absorption = player.getAbsorptionAmount();
 
-            // IRC presence (overrides local health if available)
-            IRC.PresenceSnapshot presence = IRC.getPresenceSnapshot(name);
-            float displayHealth;
-            float displayAbsorption;
-            int ircTotems = -1;
-            boolean hasIrc = presence != null;
-            if (hasIrc) {
-                displayHealth = presence.health();
-                displayAbsorption = presence.absorption();
-                ircTotems = presence.totems();
-            } else {
-                displayHealth = health;
-                displayAbsorption = absorption;
-            }
-
-            int pops = hasIrc ? 0 : TotemPopTracker.get().getPops(player.getUUID());
-            int displayTotems = ircTotems >= 0 ? ircTotems : 0;
+            float displayHealth = health;
+            float displayAbsorption = absorption;
+            int displayTotems = 0;
+            int pops = TotemPopTracker.get().getPops(player.getUUID());
 
             // Relation color
             RelationsConfig.RelationEntry relation = RelationsConfig.get().get(name);
@@ -193,7 +175,7 @@ public class VisualRangeHud extends ListHud {
 
             boolean italic = player instanceof FakePlayerEntity;
             entries.add(new PlayerLine(name, dist, displayHealth, displayAbsorption,
-                    displayTotems, pops, nameColor, hasIrc, skin, null, italic));
+                    displayTotems, pops, nameColor, skin, null, italic));
         }
 
         // Logout spots
@@ -213,12 +195,9 @@ public class VisualRangeHud extends ListHud {
                     // Respect the LogoutSpots module's max render distance
                     if (dist > logoutModule.range.get()) continue;
 
-                    IRC.PresenceSnapshot presence = logout.ircPresence;
-                    float displayHealth = presence != null ? presence.totalHealth() : logout.health;
-                    int ircTotems = presence != null ? presence.totems() : -1;
-                    int pops = presence != null ? 0 : logout.totemPops;
-                    int displayTotems = ircTotems >= 0 ? ircTotems : 0;
-                    boolean hasIrc = presence != null;
+                    float displayHealth = logout.health;
+                    int displayTotems = 0;
+                    int pops = logout.totemPops;
 
                     RelationsConfig.RelationEntry relation = RelationsConfig.get().get(logout.name);
                     int nameColor;
@@ -236,7 +215,7 @@ public class VisualRangeHud extends ListHud {
                     }
 
                     entries.add(new PlayerLine(logout.name, dist, displayHealth, 0,
-                            displayTotems, pops, nameColor, hasIrc, skin, logout.getOfflineDuration(), false));
+                            displayTotems, pops, nameColor, skin, logout.getOfflineDuration(), false));
                 }
             }
         }
@@ -308,9 +287,6 @@ public class VisualRangeHud extends ListHud {
             if (showDistance) {
                 contentW += 4 + font.width(String.format(Locale.ROOT, "%.0fm", entry.distance));
             }
-            if (showIrcPresence && entry.hasIrc) {
-                contentW += 4 + IRC.IRC_ICON_SIZE;
-            }
             if (entry.isLogout()) {
                 contentW += 4 + font.width(entry.offlineDuration);
             }
@@ -353,7 +329,7 @@ public class VisualRangeHud extends ListHud {
                 cx += font.width(healthStr);
             }
 
-            // Totems (IRC only)
+            // Totems
             if (showTotems && entry.totems > 0) {
                 cx += 4;
                 String totemStr = String.valueOf(entry.totems);
@@ -361,7 +337,7 @@ public class VisualRangeHud extends ListHud {
                 cx += font.width(totemStr);
             }
 
-            // Pops (non-IRC only)
+            // Pops
             if (showTotems && entry.pops > 0) {
                 cx += 4;
                 String popStr = "-" + entry.pops;
@@ -375,21 +351,6 @@ public class VisualRangeHud extends ListHud {
                 String distStr = String.format(Locale.ROOT, "%.0fm", entry.distance);
                 graphics.drawString(font, distStr, cx, textY, applyAlpha(0xFFAAAAAA, alpha), true);
                 cx += font.width(distStr);
-            }
-
-            // IRC presence icon
-            if (showIrcPresence && entry.hasIrc) {
-                Identifier brandIcon = IRC.getBrandIcon(entry.name);
-                if (brandIcon != null) {
-                    cx += 4;
-                    int iconY = cy + (lineH - IRC.IRC_ICON_SIZE) / 2;
-                    graphics.blit(RenderPipelines.GUI_TEXTURED, brandIcon,
-                            cx, iconY, 0f, 0f,
-                            IRC.IRC_ICON_SIZE, IRC.IRC_ICON_SIZE,
-                            IRC.BRAND_ICON_SOURCE_SIZE, IRC.BRAND_ICON_SOURCE_SIZE,
-                            IRC.BRAND_ICON_SOURCE_SIZE, IRC.BRAND_ICON_SOURCE_SIZE, -1);
-                    cx += IRC.IRC_ICON_SIZE;
-                }
             }
 
             // Offline duration (logout spots only)
@@ -441,9 +402,6 @@ public class VisualRangeHud extends ListHud {
             if (showDistance) {
                 w += 4 + font.width(String.format(Locale.ROOT, "%.0fm", entry.distance));
             }
-            if (showIrcPresence && entry.hasIrc && IRC.getBrandIcon(entry.name) != null) {
-                w += 4 + IRC.IRC_ICON_SIZE;
-            }
             if (entry.isLogout()) {
                 w += 4 + font.width(entry.offlineDuration);
             }
@@ -482,7 +440,7 @@ public class VisualRangeHud extends ListHud {
     }
 
     private record PlayerLine(String name, float distance, float health, float absorption,
-                               int totems, int pops, int nameColor, boolean hasIrc, PlayerSkin skin,
+                               int totems, int pops, int nameColor, PlayerSkin skin,
                                String offlineDuration, boolean italic) {
         boolean isLogout() { return offlineDuration != null; }
     }

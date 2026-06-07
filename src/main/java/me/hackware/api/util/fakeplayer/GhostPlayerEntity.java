@@ -3,7 +3,6 @@ package me.hackware.api.util.fakeplayer;
 import com.mojang.authlib.GameProfile;
 import me.hackware.client.systems.cache.Capes;
 import me.hackware.client.systems.cache.SkinCache;
-import me.hackware.client.systems.modules.categories.client.IRC;
 import net.minecraft.core.ClientAsset;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
@@ -30,7 +29,6 @@ public class GhostPlayerEntity extends RemotePlayer {
 
     private PlayerInfo cachedPlayerInfo;
     private volatile Supplier<PlayerSkin> skinSupplier;
-    private IRC.PresenceSnapshot ircPresence;
     private final Vec3 frozenPos;
     private final float frozenYaw;
     private final float frozenPitch;
@@ -75,9 +73,6 @@ public class GhostPlayerEntity extends RemotePlayer {
         // Copy inventory snapshot
         getInventory().replaceWith(player.getInventory());
 
-        // Cache IRC presence if available
-        this.ircPresence = IRC.getPresenceSnapshot(player.getName().getString());
-
         // Resolve the player's skin (use their real profile)
         resolveSkin(player.getGameProfile());
 
@@ -86,7 +81,7 @@ public class GhostPlayerEntity extends RemotePlayer {
     }
 
     /**
-     * Create a ghost from serialized data (e.g. IRC broadcast) where no live
+     * Create a ghost from serialized data where no live
      * entity is available. Uses a random UUID-based profile and default look.
      */
     public GhostPlayerEntity(String name, UUID uuid, Vec3 pos, float yaw, float pitch, float health) {
@@ -95,7 +90,7 @@ public class GhostPlayerEntity extends RemotePlayer {
 
     /**
      * Variant that preserves a player's pose (e.g. crawling/swimming) when
-     * reconstructed from an IRC broadcast.
+     * reconstructed from a remote broadcast.
      */
     public GhostPlayerEntity(String name, UUID uuid, Vec3 pos, float yaw, float pitch, float health,
                              net.minecraft.world.entity.Pose pose) {
@@ -128,22 +123,6 @@ public class GhostPlayerEntity extends RemotePlayer {
 
         setNoGravity(true);
         noPhysics = true;
-    }
-
-    /**
-     * Apply equipment from an IRC presence snapshot to this ghost entity.
-     * Should be called after construction for IRC-sourced ghosts.
-     */
-    public void applyIrcEquipment(IRC.PresenceSnapshot presence) {
-        if (presence == null) return;
-        this.ircPresence = presence;
-        net.minecraft.world.item.ItemStack[] eq = presence.getEquipmentStacks();
-        setItemSlot(EquipmentSlot.MAINHAND, eq[0]);
-        setItemSlot(EquipmentSlot.HEAD, eq[1]);
-        setItemSlot(EquipmentSlot.CHEST, eq[2]);
-        setItemSlot(EquipmentSlot.LEGS, eq[3]);
-        setItemSlot(EquipmentSlot.FEET, eq[4]);
-        setItemSlot(EquipmentSlot.OFFHAND, eq[5]);
     }
 
     @Override
@@ -234,12 +213,6 @@ public class GhostPlayerEntity extends RemotePlayer {
         yOld = frozenPos.y;
         zOld = frozenPos.z;
         if (getPose() != frozenPose) setPose(frozenPose);
-    }
-
-    /** Returns the IRC presence snapshot cached at creation time, or {@code null}. */
-    @Nullable
-    public IRC.PresenceSnapshot getIrcPresence() {
-        return ircPresence;
     }
 
     /** Snapshot the 6 visible equipment slots (mainhand, armor head-to-feet, offhand). */

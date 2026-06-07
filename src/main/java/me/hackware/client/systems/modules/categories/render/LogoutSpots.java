@@ -16,7 +16,6 @@ import me.hackware.client.systems.config.ConfigManager;
 import me.hackware.client.systems.config.RelationsConfig;
 import me.hackware.client.systems.modules.Category;
 import me.hackware.client.systems.modules.Module;
-import me.hackware.client.systems.modules.categories.client.IRC;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import me.hackware.client.systems.modules.settings.BooleanSetting;
@@ -128,9 +127,7 @@ public class LogoutSpots extends Module {
             lastSeenTime.put(uid, now);
 
             // Safety net: if a player is in render distance but still has a
-            // logout spot (e.g. IRC spot added before we saw them), start the
-            // removal timer.  This catches race conditions between IRC
-            // broadcasts, the PlayerJoinEvent grace period, and entity spawns.
+            // logout spot added before we saw them, start the removal timer.
             if (logoutSpots.containsKey(uid) && !onlineTicks.containsKey(uid)) {
                 onlineTicks.put(uid, 0);
             }
@@ -151,12 +148,6 @@ public class LogoutSpots extends Module {
                 if (removed == null) continue;
 
                 if (removed.ghost != null) removed.ghost.despawn();
-
-                // Broadcast login over IRC
-                IRC irc = IRC.get();
-                if (irc != null && irc.isEnabled()) {
-                    irc.broadcastLogin(removed.name, removed.uuid.toString());
-                }
 
                 if (notify.get()) {
                     info(relationColor(removed.name, removed.uuid) + removed.name
@@ -185,20 +176,6 @@ public class LogoutSpots extends Module {
         cached.markLoggedOut();
         logoutSpots.put(uuid, cached);
 
-        // Broadcast over IRC if within 50k of origin
-        if (Math.hypot(cached.pos.x(), cached.pos.z()) < 50_000) {
-            IRC irc = IRC.get();
-            if (irc != null && irc.isEnabled()) {
-                String dim = "overworld";
-                if (Level.NETHER.equals(cached.dimension)) dim = "nether";
-                else if (Level.END.equals(cached.dimension)) dim = "end";
-                irc.broadcastLogout(cached.name, cached.uuid.toString(),
-                        cached.pos.x(), cached.pos.y(), cached.pos.z(),
-                        cached.yaw, cached.pitch, dim, cached.totemPops,
-                        cached.health, 0f, cached.equipment, cached.pose);
-            }
-        }
-
         if (notify.get()) {
             info(relationColor(cached.name, cached.uuid) + cached.name + " &7logged out");
         }
@@ -221,25 +198,13 @@ public class LogoutSpots extends Module {
         if (args.length == 0) return false;
         if (!args[0].equalsIgnoreCase("resend")) return false;
 
-        IRC irc = IRC.get();
-        if (irc == null || !irc.isEnabled()) {
-            me.hackware.api.util.ChatUtils.send("&8[&c\u26A0&8] &cIRC is not enabled.");
-            return true;
-        }
 
         int sent = 0;
         for (LogoutEntry e : logoutSpots.values()) {
             if (Math.hypot(e.pos.x(), e.pos.z()) >= 50_000) continue;
-            String dim = "overworld";
-            if (Level.NETHER.equals(e.dimension)) dim = "nether";
-            else if (Level.END.equals(e.dimension)) dim = "end";
-            irc.broadcastLogout(e.name, e.uuid.toString(),
-                    e.pos.x(), e.pos.y(), e.pos.z(),
-                    e.yaw, e.pitch, dim, e.totemPops,
-                    e.health, 0f, e.equipment, e.pose);
             sent++;
         }
-        info("&7Rebroadcasted &b" + sent + "&7 logout spot" + (sent == 1 ? "" : "s") + " to IRC.");
+        info("&7Rebroadcasted &b" + sent + "&7 logout spot" + (sent == 1 ? "" : "s") + ".");
         return true;
     }
 
@@ -432,61 +397,6 @@ public class LogoutSpots extends Module {
         return logoutSpots;
     }
 
-    /**
-     * Add a logout spot received from an IRC broadcast.
-     * If the player is already in our local cache or logout map, the local
-     * data takes precedence (we saw them ourselves).
-     */
-    public void addIrcLogout(String name, UUID uuid, double x, double y, double z,
-                             float yaw, float pitch, String dimension,
-                             int pops, long timestamp, IRC.PresenceSnapshot ircSnapshot,
-                             net.minecraft.world.entity.Pose pose) {
-        // Don't overwrite a spot we saw locally
-        if (logoutSpots.containsKey(uuid)) return;
-        // Don't add if the player is currently in our render distance
-        if (playerCache.containsKey(uuid)) return;
-        // Don't add our own logout spot
-        if (mc.player != null && mc.player.getUUID().equals(uuid)) return;
-        // Don't add if the player is currently online (in tab list)
-        ClientPacketListener conn = mc.getConnection();
-        if (conn != null) {
-            PlayerInfo info = conn.getPlayerInfo(uuid);
-            if (info != null) return;
-        }
-
-        ResourceKey<Level> dim = switch (dimension) {
-            case "nether" -> Level.NETHER;
-            case "end" -> Level.END;
-            default -> Level.OVERWORLD;
-        };
-
-        // Only show if same dimension
-        if (mc.level != null && !mc.level.dimension().equals(dim)) return;
-
-        LogoutEntry entry = new LogoutEntry(name, uuid, new Vec3(x, y, z), dim,
-                yaw, pitch, pose, pops, timestamp, ircSnapshot);
-        logoutSpots.put(uuid, entry);
-
-        if (notify.get()) {
-            info(relationColor(name, uuid) + name + " &7logged out &8(IRC)");
-        }
-    }
-
-    /**
-     * Called by the IRC module when a login payload is received from a peer.
-     * Removes the logout spot for the given player if present.
-     */
-    public void removeIrcLogin(String name, UUID uuid) {
-        LogoutEntry removed = logoutSpots.remove(uuid);
-        if (removed == null) return;
-
-        if (removed.ghost != null) removed.ghost.despawn();
-
-        if (notify.get()) {
-            info(relationColor(name, uuid) + name + " &7logged back in &8(IRC)");
-        }
-    }
-
     private static String relationColor(String name, UUID uuid) {
         RelationsConfig relations = RelationsConfig.get();
         RelationsConfig.RelationEntry entry = uuid != null ? relations.getByUuid(uuid) : null;
@@ -513,45 +423,8 @@ public class LogoutSpots extends Module {
         public final float yaw;
         public final float pitch;
         public final net.minecraft.world.entity.Pose pose;
-        /** IRC presence snapshot captured at logout time — may be null. */
-        public final IRC.PresenceSnapshot ircPresence;
-        /** True when this entry was received from an IRC broadcast, not local tracking. */
-        public final boolean fromIrc;
         public long logoutTime;
         public GhostPlayerEntity ghost;
-
-        /** Create from an IRC logout broadcast (no live entity available). */
-        LogoutEntry(String name, UUID uuid, Vec3 pos, ResourceKey<Level> dimension,
-                    float yaw, float pitch, net.minecraft.world.entity.Pose pose,
-                    int totemPops, long timestamp,
-                    IRC.PresenceSnapshot ircPresence) {
-            this.name = name;
-            this.uuid = uuid;
-            this.pos = pos;
-            this.dimension = dimension;
-            this.health = ircPresence != null ? ircPresence.totalHealth() : 0;
-            this.ping = 0;
-            this.totemPops = totemPops;
-            this.equipment = ircPresence != null
-                    ? ircPresence.getEquipmentStacks()
-                    : new ItemStack[] {
-                        ItemStack.EMPTY, ItemStack.EMPTY, ItemStack.EMPTY,
-                        ItemStack.EMPTY, ItemStack.EMPTY, ItemStack.EMPTY
-                    };
-            this.yaw = yaw;
-            this.pitch = pitch;
-            this.pose = pose != null ? pose : net.minecraft.world.entity.Pose.STANDING;
-            this.ircPresence = ircPresence;
-            this.fromIrc = true;
-            this.logoutTime = timestamp;
-
-            // Create ghost entity for wireframe rendering
-            if (Minecraft.getInstance().level != null) {
-                this.ghost = new GhostPlayerEntity(name, uuid, pos, yaw, pitch,
-                        this.health > 0 ? this.health : 20, this.pose);
-                this.ghost.applyIrcEquipment(ircPresence);
-            }
-        }
 
         /** Create from a live player entity. */
         LogoutEntry(Player player, ResourceKey<Level> dimension) {
@@ -566,9 +439,6 @@ public class LogoutSpots extends Module {
             this.yaw = player.getYRot();
             this.pitch = player.getXRot();
             this.pose = player.getPose();
-            IRC.PresenceSnapshot livePresence = IRC.getPresenceSnapshot(this.name);
-            this.ircPresence = livePresence != null ? livePresence : IRC.getLastKnownPresenceSnapshot(this.name);
-            this.fromIrc = false;
             this.logoutTime = 0; // not logged out yet
 
             // Create ghost entity immediately so it's ready when needed

@@ -119,9 +119,9 @@ fileTree("${rootDir}/gradle/tasks") { include("*.gradle.kts", "*.gradle") }
 	.sortedBy { it.name }
 	.forEach { apply(from = it) }
 
-// Make `build` produce the obfuscated jar
+// Make `build` produce the normal non-obfuscated jar
 tasks.named("build") {
-	dependsOn("obfuscate")
+	dependsOn(tasks.named("assemble"))
 }
 
 // ── Dev build (skips obfuscation, debug-friendly) ──

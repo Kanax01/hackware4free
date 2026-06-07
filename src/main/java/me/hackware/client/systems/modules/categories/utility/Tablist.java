@@ -7,7 +7,6 @@ import java.util.UUID;
 import me.hackware.client.systems.TotemPopTracker;
 import me.hackware.client.systems.modules.Category;
 import me.hackware.client.systems.modules.Module;
-import me.hackware.client.systems.modules.categories.client.IRC;
 import me.hackware.client.systems.modules.settings.BooleanSetting;
 import me.hackware.client.systems.modules.settings.EnumSetting;
 import me.hackware.client.systems.modules.settings.NumberSetting;
@@ -24,7 +23,7 @@ import net.minecraft.resources.Identifier;
  * <ul>
  *   <li><b>Filtering</b> — only show self plus checked categories (friends, enemies, visual range).</li>
  *   <li><b>Colors</b> — custom name colors for friends, enemies, and yourself.</li>
- *   <li><b>IRC</b> — show IRC presence info (health, totems, logo) next to connected players.</li>
+ *   <li><b>Extras</b> — show custom presence info like health, totems, and status data next to connected players.</li>
  * </ul>
  */
 public class Tablist extends Module {
@@ -41,22 +40,17 @@ public class Tablist extends Module {
     public final SettingGroup filtering = addSettings(new SettingGroup("Filtering", "Apply filters to the tab list.").toggleable());
     public final BooleanSetting filterFriends = filtering.addSettings(new BooleanSetting("Friends", "Include friends in the tab list."));
     public final BooleanSetting filterEnemies = filtering.addSettings(new BooleanSetting("Enemies", "Include enemies in the tab list."));
-    public final BooleanSetting filterIrc = filtering.addSettings(new BooleanSetting("IRC Players", "Include all online IRC players regardless of relation."));
     public final BooleanSetting visualRange = filtering.addSettings(new BooleanSetting("Visual Range", "Include players within visual range."));
-
-    public final SettingGroup irc = addSettings(new SettingGroup("IRC Presence", "Show IRC presence info on the tab list.").toggleable().defaultValue(true));
-    public final BooleanSetting ircShowHealth = irc.addSettings(new BooleanSetting("Health", "Display health values from IRC.", true));
-    public final BooleanSetting ircShowTotems = irc.addSettings(new BooleanSetting("Totems", "Display totem counts from IRC.", true));
 
     public final NumberSetting<Integer> size = addSettings(new NumberSetting<Integer>("Max Size", "Maximum number of players shown in the tab list.", 80).range(1, 1000).step(1));
     public final EnumSetting<PingMode> pingMode = addSettings(new EnumSetting<PingMode>("Ping Mode").defaultValue(PingMode.BARS).description("How to display ping in the tab list."));
-    public final BooleanSetting showPops = addSettings(new BooleanSetting("Show Pops", "Show totem pop count on the right side for non-IRC players.", true));
+    public final BooleanSetting showPops = addSettings(new BooleanSetting("Show Pops", "Show totem pop count on the right side of the tab list.", true));
     public final BooleanSetting showLayers = addSettings(new BooleanSetting("Show Layers", "Force the hat layer to render on all player heads."));
 
-    private static final int IRC_GAP = 4;
+    private static final int EXTRA_GAP = 4;
 
-    /** Cached max extra width needed for IRC segments across current player list. */
-    private int ircExtraWidth = 0;
+    /** Cached max extra width needed for custom tab list rendering. */
+    private int extraWidth = 0;
     /** Cached extra width needed when numeric ping text is wider than vanilla's 11px bars. */
     private int numericPingExtraWidth = 0;
 
@@ -67,12 +61,12 @@ public class Tablist extends Module {
         INSTANCE = this;
     }
 
-    /* ─── IRC rendering ─── */
+    /* ─── extra rendering ─── */
 
     /**
-     * Render IRC presence info for a single tab list entry.
-     * Drawn right-to-left from just before the ping area: LOGO, TOTEM, HP.
-     * Visual order left-to-right: HP  TOTEM  LOGO  (PING)
+     * Render additional per-player info for a single tab list entry.
+     * Drawn right-to-left from just before the ping area: TOtem, HP.
+     * Visual order left-to-right: HP  TOTEM  (PING)
      *
      * @param graphics    the gui graphics context
      * @param entry       the player info entry
@@ -81,68 +75,21 @@ public class Tablist extends Module {
      * @param entryY      entry Y screen position (vanilla param {@code k})
      * @param pingWidth   width in pixels reserved for the ping indicator at the right edge
      */
-    public void renderIrcInfo(GuiGraphics graphics, PlayerInfo entry,
-                              int columnWidth, int entryX, int entryY,
-                              int pingWidth) {
-        if (!irc.get()) return;
-
-        IRC.PresenceSnapshot presence = IRC.getPresenceSnapshot(entry.getProfile().name());
-        if (presence == null) return;
-
-        float health = presence.health();
-        float absorption = presence.absorption();
-        int totems = presence.totems();
-
-        Font font = Minecraft.getInstance().font;
-
-        // Draw right-to-left, starting just before the ping area
-        int curX = entryX + columnWidth;
-        if (pingWidth > 0) curX -= pingWidth + IRC_GAP;
-
-        // Logo (rightmost IRC element, just left of ping)
-        Identifier brandIcon = irc.get() ? IRC.getBrandIcon(entry.getProfile().name()) : null;
-        if (brandIcon != null) {
-            curX -= IRC.IRC_ICON_SIZE;
-            graphics.blit(RenderPipelines.GUI_TEXTURED, brandIcon,
-                    curX, entryY, 0f, 0f,
-                    IRC.IRC_ICON_SIZE, IRC.IRC_ICON_SIZE,
-                    IRC.BRAND_ICON_SOURCE_SIZE, IRC.BRAND_ICON_SOURCE_SIZE,
-                    IRC.BRAND_ICON_SOURCE_SIZE, IRC.BRAND_ICON_SOURCE_SIZE, -1);
-            curX -= IRC_GAP;
-        }
-
-        // Totems
-        if (ircShowTotems.get() && totems > 0) {
-            String text = String.valueOf(totems);
-            int tw = font.width(text);
-            curX -= tw;
-            graphics.drawString(font, text, curX, entryY, 0xFFFFFF55);
-            curX -= IRC_GAP;
-        }
-
-        // Health (leftmost)
-        if (ircShowHealth.get() && health >= 0) {
-            float total = health + absorption;
-            String text = String.format(Locale.ROOT, "%.0f", total);
-            int tw = font.width(text);
-            curX -= tw;
-            graphics.drawString(font, text, curX, entryY, healthColor(total));
-        }
+    public void renderExtraInfo(GuiGraphics graphics, PlayerInfo entry,
+                                int columnWidth, int entryX, int entryY,
+                                int pingWidth) {
+        // No extra info by default.
     }
 
     /**
-     * Render totem pop count for a single tab list entry (non-IRC players only).
+     * Render totem pop count for a single tab list entry.
      * Draws right-to-left from just before the ping area.
-     * Only renders if the player is NOT on IRC and has popped at least one totem.
+     * Only renders if the player has popped at least one totem.
      */
     public void renderPopInfo(GuiGraphics graphics, PlayerInfo entry,
                               int columnWidth, int entryX, int entryY,
                               int pingWidth) {
         if (!showPops.get()) return;
-
-        // Skip IRC players — they have their own totem count from IRC presence
-        String rawJson = IRC.getRawPresence(entry.getProfile().name());
-        if (rawJson != null) return;
 
         UUID uuid = entry.getProfile().id();
         int pops = TotemPopTracker.get().getPops(uuid);
@@ -154,26 +101,26 @@ public class Tablist extends Module {
 
         // Draw right-to-left, starting just before the ping area
         int curX = entryX + columnWidth;
-        if (pingWidth > 0) curX -= pingWidth + IRC_GAP;
+        if (pingWidth > 0) curX -= pingWidth + EXTRA_GAP;
         curX -= tw;
 
         graphics.drawString(font, text, curX, entryY, 0xFFFF5555);
     }
 
     /**
-     * Recalculate the maximum extra width needed for IRC segments across
+     * Recalculate the maximum extra width needed for additional segments across
      * the given player list. Called once per frame from getPlayerInfos.
      */
-    public void updateIrcExtraWidth(List<PlayerInfo> entries) {
+    public void updateExtraWidth(List<PlayerInfo> entries) {
         if (!isEnabled()) {
-            ircExtraWidth = 0;
+            extraWidth = 0;
             numericPingExtraWidth = 0;
             return;
         }
 
         Font font = Minecraft.getInstance().font;
 
-        // Track max numeric ping overflow across ALL players (not just IRC ones)
+        // Track max numeric ping overflow across ALL players
         int maxPingExtra = 0;
         if (pingMode.get() == PingMode.NUMERIC) {
             for (PlayerInfo entry : entries) {
@@ -184,67 +131,33 @@ public class Tablist extends Module {
         }
         numericPingExtraWidth = maxPingExtra;
 
-        if (!irc.get()) {
-            ircExtraWidth = 0;
-            return;
-        }
-
-        int max = 0;
-
-        for (PlayerInfo entry : entries) {
-            IRC.PresenceSnapshot presence = IRC.getPresenceSnapshot(entry.getProfile().name());
-            if (presence == null) continue;
-
-            float health = presence.health();
-            float absorption = presence.absorption();
-            int totems = presence.totems();
-
-            int w = 0;
-            if (ircShowHealth.get() && health >= 0) {
-                float total = health + absorption;
-                w += font.width(String.format(Locale.ROOT, "%.0f", total)) + IRC_GAP + 8;
-            }
-            if (ircShowTotems.get() && totems > 0) {
-                w += font.width(String.valueOf(totems)) + IRC_GAP;
-            }
-            if (irc.get() && IRC.getBrandIcon(entry.getProfile().name()) != null) {
-                w += IRC.IRC_ICON_SIZE + IRC_GAP;
-            }
-            if (w > max) max = w;
-        }
-
-        ircExtraWidth = max;
-
-        // Also account for pop text width for non-IRC players
+        int maxPopWidth = 0;
         if (showPops.get()) {
-            int maxPopWidth = 0;
             for (PlayerInfo entry : entries) {
-                String rawJson2 = IRC.getRawPresence(entry.getProfile().name());
-                if (rawJson2 != null) continue; // IRC players don't show pops
                 int pops = TotemPopTracker.get().getPops(entry.getProfile().id());
                 if (pops > 0) {
-                    int pw = font.width("-" + pops) + IRC_GAP;
+                    int pw = font.width("-" + pops) + EXTRA_GAP;
                     if (pw > maxPopWidth) maxPopWidth = pw;
                 }
             }
-            if (maxPopWidth > max) ircExtraWidth = maxPopWidth;
         }
+        extraWidth = Math.max(0, maxPopWidth);
     }
 
     /**
-     * @return cached extra width needed for IRC segments (pixels).
+     * @return cached extra width needed for additional segments (pixels).
      *         When ping is hidden, we reclaim vanilla's built-in 11px ping
      *         padding so the column doesn't have dead space.
      */
-    public int getIrcExtraWidth() {
-        int w = ircExtraWidth;
+    public int getExtraWidth() {
+        int w = extraWidth;
         PingMode mode = pingMode.get();
         if (w > 0 && mode == PingMode.NONE) {
             // Reclaim vanilla's 11px ping reservation when ping is hidden
             w = Math.max(0, w - 11);
         } else if (w > 0) {
             // Vanilla's column formula has 13px after the name (11 ping + 2 padding).
-            // Our IRC-to-ping gap is IRC_GAP (4px), so we need 2px more than the
+            // Our extra info gap is EXTRA_GAP (4px), so we need 2px more than the
             // built-in 2px padding to prevent content from overflowing the cell.
             w += 2;
         }

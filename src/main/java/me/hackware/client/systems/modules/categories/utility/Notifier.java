@@ -295,22 +295,6 @@ public class Notifier extends Module {
         UUID uuid = player.getUUID();
         if (!deathNotifiedPlayers.add(uuid)) return; // already notified
 
-        // Broadcast death over IRC
-        int pops = me.hackware.client.systems.TotemPopTracker.get().getPops(uuid);
-        me.hackware.client.systems.modules.categories.client.IRC irc =
-            me.hackware.client.systems.modules.categories.client.IRC.get();
-        if (irc != null && irc.isEnabled()) {
-            String dim = "overworld";
-            if (net.minecraft.world.level.Level.NETHER.equals(mc.level.dimension())) dim = "nether";
-            else if (net.minecraft.world.level.Level.END.equals(mc.level.dimension())) dim = "end";
-            irc.broadcastDeath(
-                player.getName().getString(),
-                uuid.toString(),
-                player.getX(), player.getY(), player.getZ(),
-                dim, pops
-            );
-        }
-
         NotificationDestination destination = deathDestination.get();
 
         MutableComponent message = Component.empty()
@@ -319,34 +303,6 @@ public class Notifier extends Module {
             .append(Component.literal("] ").withStyle(ChatFormatting.DARK_GRAY))
             .append(formatRelationName(player))
             .append(Component.literal(" died.").withStyle(ChatFormatting.GRAY));
-
-        if (destination != NotificationDestination.NONE) dispatchNotification(destination, message);
-
-        playNotificationSound(deathSoundPreset.get());
-    }
-
-    /**
-     * Called by the IRC module when a death payload is received from a peer.
-     * Clears the death-notified guard and dispatches a notification if configured.
-     */
-    public void handleIrcDeath(String name, UUID uuid, int pops) {
-        if (!sgDeaths.get()) return;
-        // Skip if we already showed this death from visual range
-        if (!deathNotifiedPlayers.add(uuid)) return;
-
-        NotificationDestination destination = deathDestination.get();
-
-        String popSuffix = pops > 0
-            ? " after popping " + pops + (pops == 1 ? " totem." : " totems.")
-            : " died.";
-
-        MutableComponent message = Component.empty()
-            .append(Component.literal("[").withStyle(ChatFormatting.DARK_GRAY))
-            .append(Component.literal("☠").withStyle(ChatFormatting.RED))
-            .append(Component.literal("] ").withStyle(ChatFormatting.DARK_GRAY))
-            .append(resolveDisplayName(uuid).copy().withStyle(ChatFormatting.WHITE))
-            .append(Component.literal(popSuffix).withStyle(ChatFormatting.GRAY))
-            .append(Component.literal(" (IRC)").withStyle(ChatFormatting.DARK_GRAY));
 
         if (destination != NotificationDestination.NONE) dispatchNotification(destination, message);
 

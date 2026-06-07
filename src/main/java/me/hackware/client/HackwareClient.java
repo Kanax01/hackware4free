@@ -42,7 +42,6 @@ import me.hackware.client.systems.modules.ModuleManager;
 import me.hackware.client.systems.modules.categories.client.ClickGui;
 import me.hackware.client.systems.modules.categories.client.Colors;
 import me.hackware.client.systems.modules.categories.client.Fonts;
-import me.hackware.client.systems.modules.categories.client.IRC;
 import me.hackware.client.systems.modules.categories.client.PacketLimits;
 import me.hackware.client.systems.modules.categories.client.Placements;
 import me.hackware.client.systems.modules.categories.client.Rotations;
@@ -274,7 +273,6 @@ public class HackwareClient implements ClientModInitializer {
 		mgr.register(new Placements());
 		mgr.register(new Portals());
 		// AntiCheat
-		mgr.register(new IRC());
 		mgr.register(new Replenish());
 		mgr.register(new RotationLock());
 		mgr.register(new SilentMine());
@@ -447,13 +445,13 @@ public class HackwareClient implements ClientModInitializer {
 					if (pressCount > 0) {
 						processedPresses.add(code);
 						// Fire all commands on rising edge, routing through the
-						// full chat pipeline (ChatSendEvent → CommandHandler → IRC etc.)
+						// full chat pipeline (ChatSendEvent → CommandHandler → handlers etc.)
 						for (int i = 0; i < pressCount; i++) {
 							for (String cmd : macro.getCommands()) {
 								me.hackware.api.event.impl.network.ChatSendEvent chatEvt =
 									me.hackware.api.event.EventBus.get().post(
 										new me.hackware.api.event.impl.network.ChatSendEvent(cmd));
-								if (chatEvt.isCancelled()) continue; // handled by IRC or another listener
+								if (chatEvt.isCancelled()) continue; // handled by another listener
 								String msg = chatEvt.getMessage();
 								if (CommandHandler.get().dispatch(msg)) {
 									// Handled as a hackware command (prefix match)

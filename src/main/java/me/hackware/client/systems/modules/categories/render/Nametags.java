@@ -27,7 +27,6 @@ import me.hackware.client.systems.config.RelationsConfig;
 import me.hackware.client.systems.modules.Category;
 import me.hackware.client.systems.modules.Module;
 import me.hackware.client.systems.modules.categories.client.Colors;
-import me.hackware.client.systems.modules.categories.client.IRC;
 import me.hackware.client.systems.modules.categories.movement.Freecam;
 import me.hackware.client.systems.modules.settings.BooleanSetting;
 import me.hackware.client.systems.modules.settings.ColorSetting;
@@ -69,7 +68,7 @@ import net.minecraft.world.scores.PlayerTeam;
 import net.minecraft.world.scores.Team;
 
 /**
- * Renders enhanced nametags with health, armor, items, IRC presence, pet owners,
+ * Renders enhanced nametags with health, armor, items, pet owners,
  * pearl owners, and dropped item labels — all projected to 2D screen space.
  */
 public class Nametags extends Module {
@@ -116,14 +115,11 @@ public class Nametags extends Module {
 
     private final SettingGroup players = addSettings(new SettingGroup("Players", "Settings for player nametags.").toggleable().defaultValue(true));
     private final BooleanSetting playersHealth = players.addSettings(new BooleanSetting("Health", "Show health values on nametags.", true));
-    private final BooleanSetting playersShowPops = players.addSettings(new BooleanSetting("Show Pops", "Show totem pop count for non-IRC players.", true));
+    private final BooleanSetting playersShowPops = players.addSettings(new BooleanSetting("Show Pops", "Show totem pop count on nametags.", true));
     private final SettingGroup playersInventorys = players.addSettings(new SettingGroup("Inventory", "Settings for player inventory rendering.").toggleable().defaultValue(true));
     private final EnumSetting<InventoryDurabilityMode> playersInventorysMode = playersInventorys.addSettings(new EnumSetting<InventoryDurabilityMode>("Durability", "How to display item durability on nametags.", InventoryDurabilityMode.BAR));
     private final EnumSetting<EnchantRenderPosition> playersInventorysEnchantList = playersInventorys.addSettings(new EnumSetting<EnchantRenderPosition>("Enchant List", "When to show enchantment lists on nametags.", EnchantRenderPosition.BELOW));
     private final BooleanSetting playersHeads = players.addSettings(new BooleanSetting("Player Head", "Show player heads on nametags.", true));
-    private final SettingGroup ircGroup = players.addSettings(new SettingGroup("IRC", "Show IRC presence info on the nametag.").toggleable().defaultValue(true));
-    private final BooleanSetting ircShowTotems = ircGroup.addSettings(new BooleanSetting("Show Totems", "Display totem counts from IRC.", true));
-    private final BooleanSetting ircShowLogo = ircGroup.addSettings(new BooleanSetting("Show Logo", "Display the IRC logo for players present in IRC.", true));
 
     private final SettingGroup pets = addSettings(new SettingGroup("Pets", "Show owners for pet nametags.").toggleable().defaultValue(true));
 
@@ -151,7 +147,6 @@ public class Nametags extends Module {
     private static final int ITEM_GAP = 1;
     private static final int HEAD_SIZE = 8;
     private static final int HEAD_GAP = 2;
-    private static final int IRC_GAP = 4;
     private static final Identifier ENDER_PEARL_ICON = Identifier.fromNamespaceAndPath("minecraft", "textures/item/ender_pearl.png");
     private static final int PEARL_ICON_SIZE = 8;
     private static final int PEARL_ICON_GAP = 0;
@@ -297,16 +292,7 @@ public class Nametags extends Module {
         // Build name text
         String name = player.getName().getString();
 
-        // Health — use IRC data if available (more accurate for remote players)
         float totalHealth = player.getHealth() + player.getAbsorptionAmount();
-        IRC.PresenceSnapshot presence = IRC.getPresenceSnapshot(name);
-        int ircTotems = 0;
-        IRC.PresenceSnapshot ircPresence = presence;
-        boolean hasIrc = presence != null;
-        if (presence != null) {
-            totalHealth = presence.totalHealth();
-            ircTotems = presence.totems();
-        }
 
         String healthText = "";
         int healthColor = 0xFFFFFFFF;
@@ -319,25 +305,16 @@ public class Nametags extends Module {
         int nameWidth = font.width(name);
         int healthWidth = playersHealth.get() ? font.width(healthText) : 0;
 
-        // Totem pops (non-IRC players only)
-        int popCount = !hasIrc ? TotemPopTracker.get().getPops(player.getUUID()) : 0;
-        boolean showPops = playersShowPops.get() && !hasIrc && popCount > 0;
+        // Totem pops
+        int popCount = TotemPopTracker.get().getPops(player.getUUID());
+        boolean showPops = playersShowPops.get() && popCount > 0;
         String popsText = showPops ? " -" + popCount : "";
         int popsWidth = showPops ? font.width(popsText) : 0;
-
-        // IRC info width
-        int ircWidth = 0;
-        Identifier ircBrandIcon = (ircGroup.get() && ircShowLogo.get() && hasIrc) ? IRC.getBrandIcon(name) : null;
-        boolean showIrcLogo = ircBrandIcon != null;
-        boolean showIrcTotems = ircGroup.get() && ircShowTotems.get() && ircTotems > 0;
-        String totemText = showIrcTotems ? String.valueOf(ircTotems) : "";
-        if (showIrcTotems) ircWidth += IRC_GAP + font.width(totemText);
-        if (showIrcLogo) ircWidth += IRC_GAP + IRC.IRC_ICON_SIZE;
 
         // Player head width
         int headWidth = playersHeads.get() ? HEAD_SIZE + HEAD_GAP : 0;
 
-        int textLineWidth = headWidth + nameWidth + healthWidth + popsWidth + ircWidth;
+        int textLineWidth = headWidth + nameWidth + healthWidth + popsWidth;
         int totalWidth = textLineWidth + PADDING_H * 2;
 
         // Build inventory items — always include all 6 slots so that
@@ -365,7 +342,7 @@ public class Nametags extends Module {
         if (showEnchants && hasAnyItems) {
             for (int index = 0; index < invItems.size(); index++) {
                 ItemStack stack = invItems.get(index);
-                List<String> col = getEnchantShortNames(stack, ircPresence, index);
+                List<String> col = getEnchantShortNames(stack, index);
                 enchantColumns.add(col);
                 maxEnchantLines = Math.max(maxEnchantLines, col.size());
             }
@@ -414,7 +391,7 @@ public class Nametags extends Module {
         // --- Items row ---
         if (hasAnyItems) {
             int itemStartX = -itemsRowWidth / 2;
-            renderItemsRow(graphics, font, invItems, itemStartX, curY, durabilityAbove, scale, ircPresence);
+            renderItemsRow(graphics, font, invItems, itemStartX, curY, durabilityAbove, scale);
             curY += itemsRowHeight + durBelowExtra;
         }
 
@@ -469,29 +446,10 @@ public class Nametags extends Module {
             textX += healthWidth;
         }
 
-        // --- Totem pops (non-IRC only) ---
+        // --- Totem pops ---
         if (showPops) {
             drawOutlinedText(graphics, font, popsText, textX, nameDrawY, 0xFFFF5555);
             textX += popsWidth;
-        }
-
-        // --- IRC info ---
-        if (showIrcTotems) {
-            textX += IRC_GAP;
-            drawOutlinedText(graphics, font, totemText, textX, nameDrawY, 0xFFFFFF55);
-            textX += font.width(totemText);
-        }
-        if (showIrcLogo) {
-            textX += IRC_GAP;
-            int iconDrawY = curY + (textLineHeight - IRC.IRC_ICON_SIZE) / 2;
-            pose.pushMatrix();
-            pose.translate(0, 0.5f);
-            graphics.blit(RenderPipelines.GUI_TEXTURED, ircBrandIcon,
-                    textX, iconDrawY, 0f, 0f,
-                    IRC.IRC_ICON_SIZE, IRC.IRC_ICON_SIZE,
-                    IRC.BRAND_ICON_SOURCE_SIZE, IRC.BRAND_ICON_SOURCE_SIZE,
-                    IRC.BRAND_ICON_SOURCE_SIZE, IRC.BRAND_ICON_SOURCE_SIZE, -1);
-            pose.popMatrix();
         }
         pose.popMatrix(); // end text nudge
 
@@ -516,12 +474,7 @@ public class Nametags extends Module {
 
         String name = entry.name;
 
-        // Health from cached data (use IRC snapshot for any entry that has one)
         float totalHealth = entry.health;
-        IRC.PresenceSnapshot ircPresence = entry.ircPresence;
-        if (ircPresence != null) {
-            totalHealth = ircPresence.totalHealth();
-        }
 
         String healthText = "";
         int healthColor = 0xFFFFFFFF;
@@ -530,29 +483,17 @@ public class Nametags extends Module {
             healthColor = healthColor(totalHealth);
         }
 
-        // Totem pops / IRC totems — only use ircPresence totems when the player
-        // is actually an IRC user (not when the entry was received from IRC).
-        boolean ircUser = !entry.fromIrc && ircPresence != null;
-        int ircTotems = ircUser ? ircPresence.totems() : 0;
-        int popCount = !ircUser ? entry.totemPops : 0;
-        boolean showIrcTotems = ircTotems > 0;
+        int popCount = entry.totemPops;
         boolean showPops = popCount > 0;
-        String popsText = showIrcTotems ? String.valueOf(ircTotems) : (showPops ? "-" + popCount : "");
-        int popsColor = showIrcTotems ? 0xFFFFFF55 : 0xFFFF5555;
-        int popsWidth = (showIrcTotems || showPops) ? IRC_GAP + font.width(popsText) : 0;
-
-        // IRC logo — only show when the logged-out player is an IRC user, not when
-        // the entry was merely received from an IRC peer's broadcast.
-        boolean hasIrc = !entry.fromIrc && ircPresence != null;
-        Identifier ircBrandIcon = (ircGroup.get() && ircShowLogo.get() && hasIrc) ? IRC.getBrandIcon(entry.name) : null;
-        boolean showIrcLogo = ircBrandIcon != null;
-        int ircLogoWidth = showIrcLogo ? IRC_GAP + IRC.IRC_ICON_SIZE : 0;
+        String popsText = showPops ? "-" + popCount : "";
+        int popsColor = 0xFFFF5555;
+        int popsWidth = showPops ? font.width(popsText) : 0;
 
         // Measure text line
         int nameWidth = font.width(name);
         int healthWidth = playersHealth.get() ? font.width(healthText) : 0;
         int headWidth = playersHeads.get() ? HEAD_SIZE + HEAD_GAP : 0;
-        int textLineWidth = headWidth + nameWidth + healthWidth + popsWidth + ircLogoWidth;
+        int textLineWidth = headWidth + nameWidth + healthWidth + popsWidth;
 
         // "Offline" status line
         String offlineLabel = "Offline ";
@@ -588,7 +529,7 @@ public class Nametags extends Module {
         if (showEnchants && hasAnyItems) {
             for (int index = 0; index < invItems.size(); index++) {
                 ItemStack stack = invItems.get(index);
-                List<String> col = getEnchantShortNames(stack, ircPresence, index);
+                List<String> col = getEnchantShortNames(stack, index);
                 enchantColumns.add(col);
                 maxEnchantLines = Math.max(maxEnchantLines, col.size());
             }
@@ -634,7 +575,7 @@ public class Nametags extends Module {
         // --- Items row ---
         if (hasAnyItems) {
             int itemStartX = -itemsRowWidth / 2;
-            renderItemsRow(graphics, font, invItems, itemStartX, curY, durabilityAbove, scale, ircPresence);
+            renderItemsRow(graphics, font, invItems, itemStartX, curY, durabilityAbove, scale);
             curY += itemsRowHeight + durBelowExtra;
         }
 
@@ -684,22 +625,9 @@ public class Nametags extends Module {
             textX += healthWidth;
         }
 
-        if (showIrcTotems || showPops) {
-            textX += IRC_GAP;
+        if (showPops) {
             drawOutlinedText(graphics, font, popsText, textX, nameDrawY, popsColor);
-            textX += font.width(popsText);
-        }
-        if (showIrcLogo) {
-            textX += IRC_GAP;
-            int iconDrawY = curY + (textLineHeight - IRC.IRC_ICON_SIZE) / 2;
-            pose.pushMatrix();
-            pose.translate(0, 0.5f);
-            graphics.blit(RenderPipelines.GUI_TEXTURED, ircBrandIcon,
-                    textX, iconDrawY, 0f, 0f,
-                    IRC.IRC_ICON_SIZE, IRC.IRC_ICON_SIZE,
-                    IRC.BRAND_ICON_SOURCE_SIZE, IRC.BRAND_ICON_SOURCE_SIZE,
-                    IRC.BRAND_ICON_SOURCE_SIZE, IRC.BRAND_ICON_SOURCE_SIZE, -1);
-            pose.popMatrix();
+            textX += popsWidth;
         }
         pose.popMatrix();
 
@@ -722,8 +650,7 @@ public class Nametags extends Module {
 
     private void renderItemsRow(GuiGraphics graphics, Font font,
                                 List<ItemStack> items, int startX, int startY,
-                                boolean durabilityAbove, float outerScale,
-                                IRC.PresenceSnapshot ircPresence) {
+                                boolean durabilityAbove, float outerScale) {
         int x = startX;
         float pctScale = 0.5f;
         Matrix3x2fStack pose = graphics.pose();
@@ -756,14 +683,10 @@ public class Nametags extends Module {
                 pose.popMatrix();
             }
 
-            // Resolve durability — prefer IRC data, fall back to server ItemStack
+            // Resolve durability from the item stack
             int maxDmg = -1;
             int damage = -1;
-            int[] ircDurability = ircPresence != null ? ircPresence.getRenderedDurability(idx, stack) : null;
-            if (ircDurability != null) {
-                damage = ircDurability[0];
-                maxDmg = ircDurability[1];
-            } else if (stack.getMaxDamage() > 0) {
+            if (stack.getMaxDamage() > 0) {
                 maxDmg = stack.getMaxDamage();
                 damage = stack.getDamageValue();
             }
@@ -852,24 +775,7 @@ public class Nametags extends Module {
             "protection", "fire_protection", "blast_protection", "projectile_protection"
     );
 
-    private List<String> getEnchantShortNames(ItemStack stack, IRC.PresenceSnapshot ircPresence, int renderIndex) {
-        if (ircPresence != null) {
-            List<IRC.PresenceEnchantmentSnapshot> remoteEnchantments = ircPresence.getRenderedEnchantments(renderIndex, stack);
-            if (!remoteEnchantments.isEmpty()) {
-                List<String> result = new ArrayList<>();
-                for (IRC.PresenceEnchantmentSnapshot enchantment : remoteEnchantments) {
-                    String key = enchantment.id();
-                    String shortKey = key;
-                    int colon = shortKey.indexOf(':');
-                    if (colon >= 0) shortKey = shortKey.substring(colon + 1);
-                    if (!PROTECTION_ENCHANTS.contains(shortKey)) continue;
-                    result.add(abbreviateEnchant(key) + enchantment.level());
-                }
-                if (!result.isEmpty()) return result;
-                // IRC data had enchantments but none were protection — fall through to local
-            }
-        }
-
+    private List<String> getEnchantShortNames(ItemStack stack, int renderIndex) {
         List<String> result = new ArrayList<>();
         if (stack.isEmpty() || mc.level == null) return result;
 

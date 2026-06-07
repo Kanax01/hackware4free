@@ -68,7 +68,7 @@ public class TotemPopTracker {
     }
 
     /**
-     * Clears the pop count for a player (e.g. when an IRC death payload
+     * Clears the pop count for a player (e.g. when a death payload
      * is received for a player not in visual range).
      */
     public void clearPops(UUID uuid) {

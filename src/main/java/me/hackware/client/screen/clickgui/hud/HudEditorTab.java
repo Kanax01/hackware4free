@@ -975,7 +975,6 @@ public class HudEditorTab {
                 props.add(new HudProperty.Toggle("Health", vr::isShowHealth, vr::setShowHealth));
                 props.add(new HudProperty.Toggle("Totems", vr::isShowTotems, vr::setShowTotems));
                 props.add(new HudProperty.Toggle("Distance", vr::isShowDistance, vr::setShowDistance));
-                props.add(new HudProperty.Toggle("IRC", vr::isShowIrcPresence, vr::setShowIrcPresence));
                 props.add(new HudProperty.Toggle("Logouts", vr::isShowLogoutSpots, vr::setShowLogoutSpots));
                 props.add(new HudProperty.IntSlider("Line Gap", vr::getLineGap, vr::setLineGap, 0, 16));
                 props.add(new HudProperty.IntSlider("Line Indent", vr::getItemIndent, vr::setItemIndent, 0, 32));

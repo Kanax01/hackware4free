@@ -6,7 +6,6 @@ import me.hackware.api.event.impl.player.PlayerTotemPopEvent;
 import me.hackware.api.util.DamageUtil;
 import me.hackware.client.HackwareClient;
 import me.hackware.client.systems.cache.Capes;
-import me.hackware.client.systems.modules.categories.client.IRC;
 import me.hackware.client.systems.modules.categories.render.PopEffects;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
@@ -95,9 +94,6 @@ public class FakePlayerEntity extends RemotePlayer {
         setNoGravity(true);
         ensureInfiniteTotem();
 
-        // Apply IRC presence equipment if available
-        applyIrcEquipment();
-
         // Resolve the named player's skin (check online players, then Mojang API)
         resolveNamedPlayerSkin(name);
     }
@@ -140,25 +136,9 @@ public class FakePlayerEntity extends RemotePlayer {
         return cachedPlayerListEntry;
     }
 
-    private boolean hasIrcEquipment;
-
-    private void applyIrcEquipment() {
-        IRC.PresenceSnapshot presence = IRC.getPresenceSnapshot(getName().getString());
-        if (presence == null) { hasIrcEquipment = false; return; }
-        hasIrcEquipment = true;
-        ItemStack[] eq = presence.getEquipmentStacks();
-        setItemSlot(EquipmentSlot.MAINHAND, eq[0]);
-        setItemSlot(EquipmentSlot.HEAD, eq[1]);
-        setItemSlot(EquipmentSlot.CHEST, eq[2]);
-        setItemSlot(EquipmentSlot.LEGS, eq[3]);
-        setItemSlot(EquipmentSlot.FEET, eq[4]);
-        setItemSlot(EquipmentSlot.OFFHAND, eq[5]);
-    }
-
     @Override
     public void tick() {
         super.tick();
-        applyIrcEquipment();
         ensureInfiniteTotem();
 
         setNoGravity(true);
